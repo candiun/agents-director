@@ -25,7 +25,7 @@ async fn ai_providers(data: State<'_, AppData>) -> Result<Vec<ai::Provider>, Str
 async fn ai_save_provider(
     data: State<'_, AppData>,
     input: ai::ProviderInput,
-) -> Result<(), String> {
+) -> Result<i64, String> {
     let root = data.0.clone();
     tauri::async_runtime::spawn_blocking(move || ai::save(&root, input))
         .await
@@ -39,8 +39,11 @@ async fn ai_delete_provider(data: State<'_, AppData>, id: i64) -> Result<(), Str
         .map_err(|e| e.to_string())?
 }
 #[tauri::command]
-async fn ai_models(data: State<'_, AppData>, id: i64) -> Result<Vec<String>, String> {
-    ai::models(data.0.clone(), id).await
+async fn ai_models(
+    data: State<'_, AppData>,
+    input: ai::ProviderInput,
+) -> Result<Vec<String>, String> {
+    ai::models(data.0.clone(), input).await
 }
 #[tauri::command]
 async fn ai_prompts(
@@ -337,15 +340,7 @@ fn main() -> tauri::Result<()> {
                         true,
                         Some("CmdOrCtrl+,"),
                     )?;
-                    let prompts = MenuItem::with_id(
-                        app,
-                        "ai-prompts",
-                        "Edit AI Prompts…",
-                        true,
-                        None::<&str>,
-                    )?;
                     application.insert(&settings, 1)?;
-                    application.insert(&prompts, 2)?;
                 }
                 let open = MenuItem::with_id(app, "open-file", "Open…", true, Some("CmdOrCtrl+O"))?;
                 let remote = MenuItem::with_id(
@@ -380,15 +375,8 @@ fn main() -> tauri::Result<()> {
             Ok(())
         })
         .on_menu_event(|app, event| {
-            if event.id() == "ai-settings" || event.id() == "ai-prompts" {
-                let _ = app.emit(
-                    "open-ai-settings",
-                    if event.id() == "ai-prompts" {
-                        "prompts"
-                    } else {
-                        "providers"
-                    },
-                );
+            if event.id() == "ai-settings" {
+                let _ = app.emit("open-ai-settings", "providers");
             } else if event.id() == "open-file" {
                 let _ = app.emit("open-live-file", ());
             } else if event.id() == "open-remote" {

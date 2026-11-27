@@ -267,14 +267,16 @@ dialog .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top
 }
 
 .settings-backdrop { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; background: #142b4066; }
-.ai-settings { width: min(920px, 94vw); max-height: 88vh; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 8px; background: #fbfcfd; box-shadow: 0 10px 30px #0004; }
+.ai-settings { width: min(920px, 94vw); height: min(720px, 88vh); display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 8px; background: #fbfcfd; box-shadow: 0 10px 30px #0004; }
 .ai-settings > header, .ai-assistant > header { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line); }
 .ai-settings h2 { margin: 0; font-size: 16px; }
-.settings-layout { display: grid; grid-template-columns: 160px minmax(0, 1fr); min-height: 0; }
+.settings-layout { display: grid; flex: 1; grid-template-columns: 160px minmax(0, 1fr); min-height: 0; }
 .settings-layout > nav { padding: 12px; border-right: 1px solid var(--line); }
 .settings-content { padding: 16px; overflow: auto; }
 .settings-content h3 { margin-top: 0; }
 .settings-content form { display: grid; gap: 8px; }
+.provider-fields { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.provider-fields > button { justify-self: start; }
 .settings-content label, .ai-content label { display: block; }
 .settings-content label > input:not([type="checkbox"]), .settings-content label > select, .ai-content label > select, .ai-content textarea { display: block; width: 100%; padding: 7px; border: 1px solid var(--line); border-radius: 4px; font: inherit; }
 .provider-list { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
@@ -287,7 +289,10 @@ dialog .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top
 .ai-content h3 { margin-top: 0; }
 .ai-content label { margin: 10px 0; }
 .ai-content textarea { min-height: 80px; resize: vertical; }
-.ai-action-icons { display: flex; gap: 6px; align-items: center; color: var(--muted); }
+.ai-action-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin: 12px 0; }
+.ai-action-grid button { display: flex; align-items: center; gap: 7px; min-width: 0; padding: 8px; text-align: left; font-size: 12px; }
+.ai-action-grid svg { flex: none; color: var(--muted); }
+.ai-action-grid button[aria-pressed="true"] { border-color: #799abe; background: #e1edf8; color: #234c70; }
 .ai-prompt-preview, .ai-diff pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 var(--mono); }
 .ai-prompt-preview { max-height: 300px; overflow: auto; padding: 10px; background: #eef2f5; }
 .ai-diff { overflow: auto; max-height: 48vh; }
@@ -297,6 +302,7 @@ dialog .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top
 .ai-change { margin: 8px 0; }
 @media (prefers-color-scheme: dark) {
   .ai-settings { background: #272e34; }
+  .ai-action-grid button[aria-pressed="true"] { background: #3c586c; color: #e6f3ff; }
   .ai-prompt-preview { background: #303940; }
   .ai-diff .removed { background: #6a3835; color: #f8d9d6; }
   .ai-diff .added { background: #264f34; color: #d6f1da; }

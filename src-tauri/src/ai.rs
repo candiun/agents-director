@@ -183,7 +183,7 @@ pub fn providers(root: &Path) -> Result<Vec<Provider>, String> {
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())
 }
-pub fn save(root: &Path, input: ProviderInput) -> Result<(), String> {
+pub fn save(root: &Path, input: ProviderInput) -> Result<i64, String> {
     let endpoint = validate_endpoint(&input.endpoint)?;
     if input.name.trim().is_empty() || !(0.0..=2.0).contains(&input.temperature) {
         return Err("Provide a name and a temperature between 0 and 2.".into());
@@ -251,7 +251,8 @@ pub fn save(root: &Path, input: ProviderInput) -> Result<(), String> {
         tx.execute("UPDATE providers SET is_default=(id=?1)", [id])
             .map_err(|e| e.to_string())?;
     }
-    tx.commit().map_err(|e| e.to_string())
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(id)
 }
 pub fn delete(root: &Path, id: i64) -> Result<(), String> {
     let db = db(root)?;
@@ -335,11 +336,60 @@ fn validate_generated(generated: &str) -> Result<(), String> {
     }
     Ok(())
 }
-pub async fn models(root: std::path::PathBuf, id: i64) -> Result<Vec<String>, String> {
-    let (provider, secret) = tauri::async_runtime::spawn_blocking(move || config(&root, id))
-        .await
-        .map_err(|_| "Credential lookup failed.")??;
+fn discovery_config(
+    root: &Path,
+    input: ProviderInput,
+) -> Result<(Provider, Option<String>), String> {
+    let endpoint = validate_endpoint(&input.endpoint)?;
+    let mut secret = input.api_key.filter(|value| !value.is_empty());
+    if secret.is_none()
+        && !input.clear_key
+        && let Some(id) = input.id
+    {
+        let saved = providers(root)?
+            .into_iter()
+            .find(|provider| provider.id == id)
+            .ok_or("Provider no longer exists.")?;
+        if saved.has_key {
+            if validate_endpoint(&saved.endpoint)? != endpoint {
+                return Err("The endpoint changed. Enter an API key for the new endpoint or remove the stored key before fetching models.".into());
+            }
+            secret = Some(
+                key(id)?
+                    .get_password()
+                    .map_err(|_| "Could not read the API key from system credentials.")?,
+            );
+        }
+    }
+    if secret.is_some()
+        && endpoint.scheme() != "https"
+        && !matches!(
+            endpoint.host_str(),
+            Some("localhost" | "127.0.0.1" | "[::1]" | "::1")
+        )
+    {
+        return Err("API keys require HTTPS for non-local endpoints.".into());
+    }
+    Ok((
+        Provider {
+            id: input.id.unwrap_or_default(),
+            name: input.name,
+            endpoint: endpoint.to_string(),
+            model: input.model,
+            temperature: input.temperature,
+            is_default: input.is_default,
+            has_key: secret.is_some(),
+        },
+        secret,
+    ))
+}
+pub async fn models(root: std::path::PathBuf, input: ProviderInput) -> Result<Vec<String>, String> {
+    let (provider, secret) =
+        tauri::async_runtime::spawn_blocking(move || discovery_config(&root, input))
+            .await
+            .map_err(|_| "Credential lookup failed.")??;
     let mut response = request(&client()?, &provider, secret.as_deref(), "models")?
+        .timeout(Duration::from_secs(20))
         .send()
         .await
         .map_err(|e| {
@@ -353,11 +403,11 @@ pub async fn models(root: std::path::PathBuf, id: i64) -> Result<Vec<String>, St
             )
         })?
         .error_for_status()
-        .map_err(|e| {
-            format!(
-                "Provider returned HTTP {}.",
-                e.status().map(|s| s.as_u16()).unwrap_or(0)
-            )
+        .map_err(|e| match e.status().map(|status| status.as_u16()) {
+            Some(401) => "Authentication failed. Check the API key.".into(),
+            Some(403) => "Access denied. Check the provider and API key permissions.".into(),
+            Some(404) => "Model list not found. Check the provider endpoint.".into(),
+            status => format!("Provider returned HTTP {}.", status.unwrap_or(0)),
         })?;
     let mut bytes = Vec::new();
     while let Some(chunk) = response
