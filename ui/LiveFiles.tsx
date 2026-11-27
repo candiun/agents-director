@@ -1,12 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
-import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { ask, open as openDialog } from "@tauri-apps/plugin-dialog";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState } from "react";
 import { ConflictDiff } from "./ConflictDiff";
 import { DocumentEditor } from "./DocumentEditor";
+import { DocumentToolbar } from "./DocumentToolbar";
 import { TemplateMenu } from "./TemplateMenu";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { BookOpen, CodeXml, Copy, PanelRight, Upload } from "lucide-react";
+import { BookOpen, CodeXml, Columns2, Copy, PanelRight, PanelRightOpen, Sparkles, Upload } from "lucide-react";
+import type { ReferenceDocument } from "./ReferencePane";
 import { ExportDialog } from "./ExportDialog";
 
 interface Draft { base: string; text: string }
@@ -14,6 +16,11 @@ interface Current { path: string; disk: string; draft: Draft; generation: number
 
 const recentKey = "agents-director.files.recent.v1";
 const draftKey = (path: string) => `agents-director.file-draft.v1.${path}`;
+
+export function discardLiveDraft(path: string) {
+  localStorage.removeItem(draftKey(path));
+  window.dispatchEvent(new CustomEvent("discard-live-file-draft", { detail: path }));
+}
 
 function paths(key: string): string[] {
   try {
@@ -47,9 +54,18 @@ interface Props {
   onOpened: (path: string, dirty: boolean) => void;
   onRecents: (paths: string[]) => void;
   onDirty: (path: string, dirty: boolean) => void;
+  referenceOpen: boolean;
+  insertion?: string;
+  onInsertionDone: () => void;
+  onReference: (path: string, content?: string) => void;
+  onFork: (path: string, content: string) => void;
+  aiOpen: boolean;
+  reference?: ReferenceDocument;
+  aiMerge?: ReferenceDocument & { selected: boolean };
+  aiSourceRewrite?: ReferenceDocument;
 }
 
-export function LiveFiles({ active, onOpened, onRecents, onDirty }: Props) {
+export function LiveFiles({ active, onOpened, onRecents, onDirty, referenceOpen, insertion, onInsertionDone, onReference, onFork, aiOpen, reference, aiMerge, aiSourceRewrite }: Props) {
   const [recents, setRecents] = useState(() => paths(recentKey));
   const [current, setCurrent] = useState<Current>();
   const [error, setError] = useState("");
@@ -62,6 +78,8 @@ export function LiveFiles({ active, onOpened, onRecents, onDirty }: Props) {
   const pickRef = useRef<() => Promise<void>>(async () => {});
   const loadRef = useRef<(path: string) => Promise<void>>(async () => {});
   const loadVersion = useRef(0);
+  const discarding = useRef(false);
+  useEffect(() => { if (insertion !== undefined) setRendered(false); }, [insertion]);
 
   function showPathMenu(event: React.MouseEvent, selected: string) {
     event.preventDefault();
@@ -69,6 +87,10 @@ export function LiveFiles({ active, onOpened, onRecents, onDirty }: Props) {
   }
 
   async function load(selected: string) {
+    if (current?.path === selected) {
+      onOpened(selected, current.draft.base !== current.draft.text);
+      return;
+    }
     const version = ++loadVersion.current;
     setRendered(false);
     setBusy(true);
@@ -76,7 +98,7 @@ export function LiveFiles({ active, onOpened, onRecents, onDirty }: Props) {
     try {
       const disk = await invoke<string>("read_live_file", { path: selected });
       if (version !== loadVersion.current) return;
-      const next = [selected, ...recents.filter(item => item !== selected)].slice(0, 30);
+      const next = recents.includes(selected) ? recents : [selected, ...recents].slice(0, 30);
       localStorage.setItem(recentKey, JSON.stringify(next));
       setRecents(next);
       const draft = draftFor(selected, disk);
@@ -132,21 +154,26 @@ export function LiveFiles({ active, onOpened, onRecents, onDirty }: Props) {
     }
     function openPicker() { void pickRef.current(); }
     function cancelLoad() { loadVersion.current++; setBusy(false); }
+    function discardDraft(event: Event) {
+      const path = (event as CustomEvent<string>).detail;
+      setCurrent(previous => previous?.path === path ? undefined : previous);
+    }
     function contextMenu(event: Event) {
       setMenu((event as CustomEvent<{ path: string; x: number; y: number }>).detail);
     }
     window.addEventListener("activate-live-file", activate);
     window.addEventListener("request-open-live-file", openPicker);
     window.addEventListener("cancel-live-file-load", cancelLoad);
+    window.addEventListener("discard-live-file-draft", discardDraft);
     window.addEventListener("live-file-context-menu", contextMenu);
     function keydown(event: KeyboardEvent) {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "o") {
+      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "o") {
         event.preventDefault();
         void pickRef.current();
       }
     }
     window.addEventListener("keydown", keydown);
-    return () => { disposed = true; unlisten?.(); stopRecent?.(); window.removeEventListener("activate-live-file", activate); window.removeEventListener("request-open-live-file", openPicker); window.removeEventListener("cancel-live-file-load", cancelLoad); window.removeEventListener("live-file-context-menu", contextMenu); window.removeEventListener("keydown", keydown); };
+    return () => { disposed = true; unlisten?.(); stopRecent?.(); window.removeEventListener("activate-live-file", activate); window.removeEventListener("request-open-live-file", openPicker); window.removeEventListener("cancel-live-file-load", cancelLoad); window.removeEventListener("discard-live-file-draft", discardDraft); window.removeEventListener("live-file-context-menu", contextMenu); window.removeEventListener("keydown", keydown); };
   }, []);
 
   useEffect(() => {
@@ -223,17 +250,22 @@ export function LiveFiles({ active, onOpened, onRecents, onDirty }: Props) {
     return () => window.removeEventListener("keydown", shortcut);
   }, [active]);
 
-  async function saveCopy() {
-    if (!current) return;
+  async function discardConflict() {
+    if (!current || discarding.current) return;
+    discarding.current = true;
+    const path = current.path;
     try {
-      const destination = await saveDialog({ defaultPath: "AGENTS.md", filters: [{ name: "Markdown", extensions: ["md"] }] });
-      if (!destination) return;
+      if (!await ask("Discard the unsaved draft and use the current file on disk?", { title: "Discard draft", kind: "warning", okLabel: "Discard Draft", cancelLabel: "Cancel" })) return;
       setBusy(true);
-      await invoke("save_live_copy", { path: destination, content: current.draft.text });
-      await load(destination);
+      const disk = await invoke<string>("read_live_file", { path });
+      localStorage.removeItem(draftKey(path));
+      setCurrent(previous => previous?.path === path ? { ...previous, disk, unavailable: false, draft: { base: disk, text: disk }, generation: previous.generation + 1 } : previous);
+      onDirty(path, false);
+      setError("");
     } catch (reason) {
-      setError(`Cannot save copy. Choose a new path. ${String(reason)}`);
+      setError(`Cannot discard the draft. The draft remains available. ${String(reason)}`);
     } finally {
+      discarding.current = false;
       setBusy(false);
     }
   }
@@ -253,27 +285,21 @@ export function LiveFiles({ active, onOpened, onRecents, onDirty }: Props) {
               setCurrent({ ...current, draft });
             } catch (reason) { setError(`Cannot store the draft. ${String(reason)}`); }
           }}>Keep draft and review before saving</button>
-          <button onClick={() => {
-            if (!window.confirm("Discard the draft and use the current disk version?")) return;
-            localStorage.removeItem(draftKey(current.path));
-            setCurrent({ ...current, draft: { base: current.disk, text: current.disk }, generation: current.generation + 1 });
-            onDirty(current.path, false);
-          }}>Discard draft</button>
+          <button onClick={() => void discardConflict()}>Discard draft</button>
         </div>}
-        <header className="document-head"><div><h1 onContextMenu={event => showPathMenu(event, current.path)}>{current.path.split(/[\\/]/).pop() || current.path}</h1></div>
+        <DocumentToolbar><div><h1 onContextMenu={event => showPathMenu(event, current.path)}>{current.path.split(/[\\/]/).pop() || current.path}</h1></div>
           <div className="actions">
-            <button onClick={() => void saveCopy()}>Save a copy</button>
-            <button className="icon-action" title="Export" aria-label="Export" onClick={() => setExporting(true)}><Upload size={18} /></button>
-            <button className="icon-action" title="Copy document (⇧⌘C)" aria-label="Copy document (⇧⌘C)" onClick={() => window.dispatchEvent(new Event("copy-document"))}><Copy size={18} /></button>
-            <button className="primary" disabled={current.unavailable || !!conflict || current.draft.base === current.draft.text} onClick={() => void save()}>Save changes</button>
-            <button className="icon-action" title={rendered ? "View Markdown source" : "View rendered Markdown"} aria-label={rendered ? "View Markdown source" : "View rendered Markdown"} onClick={() => setRendered(!rendered)}>{rendered ? <CodeXml size={18} /> : <BookOpen size={18} />}</button>
-            <button className="icon-action" title="Toggle inspector" aria-label="Toggle inspector" onClick={() => window.dispatchEvent(new Event("toggle-inspector"))}><PanelRight size={18} /></button>
+            <button className="icon-action" title="Toggle AI Assistant" aria-label="Toggle AI Assistant" onClick={() => window.dispatchEvent(new Event("toggle-ai"))}><Sparkles size={18} /></button>
+            <button className="icon-action" title="Toggle reference pane (⌃])" aria-label="Toggle reference pane (⌃])" onClick={() => window.dispatchEvent(new Event("toggle-reference"))}><Columns2 size={18} /></button>
+            <button className="icon-action" title={rendered ? "View Markdown source (⇧⌘X)" : "View rendered Markdown (⇧⌘X)"} aria-label={rendered ? "View Markdown source (⇧⌘X)" : "View rendered Markdown (⇧⌘X)"} onClick={() => setRendered(!rendered)}>{rendered ? <CodeXml size={18} /> : <BookOpen size={18} />}</button>
+            <button className="icon-action" title="Toggle inspector (⌘I)" aria-label="Toggle inspector (⌘I)" onClick={() => window.dispatchEvent(new Event("toggle-inspector"))}><PanelRight size={18} /></button>
           </div>
-        </header>
-        <DocumentEditor key={`${current.path}:${current.generation}`} content={current.draft.text} base={current.draft.base} onEdit={edit} rendered={rendered} setRendered={setRendered} status={current.draft.base === current.draft.text ? "Saved" : "Unsaved changes"} />
+        </DocumentToolbar>
+        <DocumentEditor key={`${current.path}:${current.generation}`} documentKey={`file:${current.path}`} content={current.draft.text} base={current.draft.base} onEdit={edit} rendered={rendered} setRendered={setRendered} status={current.draft.base === current.draft.text ? "Saved" : "Unsaved changes"} referenceOpen={referenceOpen} aiOpen={aiOpen} reference={reference} aiMerge={aiMerge} aiSourceRewrite={aiSourceRewrite} documentName={current.path.split(/[\\/]/).pop()} insertion={insertion} onInsertionDone={onInsertionDone} onExport={() => setExporting(true)} onFork={() => onFork(current.path, current.draft.text)} />
       </>}
     </main>}
     {menu && <TemplateMenu name="file" x={menu.x} y={menu.y} onClose={() => setMenu(undefined)} actions={[
+      { label: "Open as Reference", icon: PanelRightOpen, onSelect: () => { const path = menu.path; setMenu(undefined); onReference(path, current?.path === path ? current.draft.text : savedDraft(path)?.text); } },
       { label: "Copy path to file", icon: Copy, onSelect: () => {
         const selected = menu.path;
         setMenu(undefined);

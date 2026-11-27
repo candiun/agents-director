@@ -83,6 +83,21 @@ pub async fn search(query: &str, offset: usize) -> Result<SkillPage, String> {
     })
 }
 
+pub async fn popular(range: &str) -> Result<Vec<Skill>, String> {
+    if !matches!(range, "30d" | "all") {
+        return Err("Unsupported leaderboard range.".into());
+    }
+    let response = client()?
+        .get(format!("{BASE}/api/leaderboard"))
+        .query(&[("range", range)])
+        .send()
+        .await
+        .map_err(|error| error.to_string())?;
+    let result: SearchResponse = serde_json::from_slice(&bounded(response).await?)
+        .map_err(|error| format!("Invalid marketplace leaderboard: {error}"))?;
+    Ok(result.items.into_iter().take(8).collect())
+}
+
 pub async fn preview(slug: &str) -> Result<SkillDocument, String> {
     let parts: Vec<_> = slug.split('/').collect();
     if parts.len() != 2

@@ -59,6 +59,19 @@ pub struct Document {
     pub entry: Entry,
     pub path: PathBuf,
     pub content: String,
+    pub source: Option<SourceMetadata>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct SourceMetadata {
+    pub title: String,
+    pub url: Option<String>,
+    pub path: Option<String>,
+    pub revision: Option<String>,
+    pub heading: Option<String>,
+    pub start: Option<usize>,
+    pub end: Option<usize>,
+    pub extracted_at: String,
 }
 
 pub struct Library {
@@ -82,11 +95,14 @@ impl Library {
                     params!["Project instructions", STARTER],
                 )?;
             }
-            1 | 2 => {}
+            1..=3 => {}
             _ => return Err(Error::Version),
         }
         if tx.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))? == 1 {
             tx.execute_batch(include_str!("../migrations/002_library_items.sql"))?;
+        }
+        if tx.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))? == 2 {
+            tx.execute_batch(include_str!("../migrations/003_source_metadata.sql"))?;
         }
         tx.commit()?;
         let mut library = Self { db, folder };
@@ -141,13 +157,23 @@ impl Library {
     }
 
     pub fn create(&mut self, name: &str, content: &str, kind: Kind) -> Result<Document, Error> {
+        self.create_with_source(name, content, kind, None)
+    }
+
+    pub fn create_with_source(
+        &mut self,
+        name: &str,
+        content: &str,
+        kind: Kind,
+        source: Option<SourceMetadata>,
+    ) -> Result<Document, Error> {
         let name = name.trim();
         if name.is_empty() {
             return Err(Error::EmptyName);
         }
         self.db.execute(
-            "INSERT INTO templates (name, pending_markdown, kind) VALUES (?1, ?2, ?3)",
-            params![name, content, kind.as_str()],
+            "INSERT INTO templates (name, pending_markdown, kind, source_metadata) VALUES (?1, ?2, ?3, ?4)",
+            params![name, content, kind.as_str(), source.map(|value| serde_json::to_string(&value)).transpose().map_err(io::Error::other)?],
         )?;
         let id = self.db.last_insert_rowid();
         self.finish_creations()?;
@@ -184,14 +210,25 @@ impl Library {
             .join(entry.kind.folder())
             .join(format!("{id}.md"));
         let content = read_template_file(&path)?;
+        let metadata: Option<String> = self.db.query_row(
+            "SELECT source_metadata FROM templates WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )?;
+        let source = metadata
+            .map(|value| serde_json::from_str(&value))
+            .transpose()
+            .map_err(io::Error::other)?;
         Ok(Document {
             entry,
             path,
             content,
+            source,
         })
     }
 
     pub fn save(&mut self, id: i64, base: &str, content: &str) -> Result<(), Error> {
+        let _guard = crate::live_file::save_lock()?;
         // Serialize compare-and-replace across application instances.
         let tx = self
             .db
@@ -213,9 +250,12 @@ impl Library {
         }
         let staged = stage(&directory, content)?;
         staged.as_file().set_permissions(metadata.permissions())?;
-        if read_template_file(&path)? != base {
+        if read_template_file(&path)? != base
+            || !crate::live_file::same_file(&metadata, &fs::symlink_metadata(&path)?)
+        {
             return Err(Error::Conflict);
         }
+        // shortcut: external writers can race this check; upgrade if an atomic conditional replacement becomes available.
         staged.persist(&path).map_err(|err| err.error)?;
         tx.commit()?;
         Ok(())

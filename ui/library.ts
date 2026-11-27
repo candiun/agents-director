@@ -3,11 +3,12 @@ import starter from "../templates/project-instructions.md?raw";
 
 export type Kind = "template" | "snippet" | "blueprint";
 export interface Entry { id: number; name: string; kind: Kind }
-export interface Document { entry: Entry; path: string; content: string }
+export interface SourceMetadata { title: string; url?: string; path?: string; revision?: string; heading?: string; start?: number; end?: number; extracted_at: string }
+export interface Document { entry: Entry; path: string; content: string; source?: SourceMetadata | null }
 export interface Draft { base: string; text: string }
 
 export const desktop = isTauri();
-const preview = {
+const preview: Document = {
   entry: { id: 1, name: "Project instructions", kind: "template" as const },
   path: "templates/project-instructions.md",
   content: starter,
@@ -16,11 +17,14 @@ const preview = {
 export const library = {
   list: () => desktop ? invoke<Entry[]>("list_templates") : Promise.resolve([preview.entry]),
   read: (id: number) => desktop ? invoke<Document>("read_template", { id }) : Promise.resolve(preview),
-  create: (name: string, content: string, kind: Kind) => invoke<Document>("create_template", { name, content, kind }),
+  create: (name: string, content: string, kind: Kind, source?: SourceMetadata) => invoke<Document>("create_template", { name, content, kind, source }),
   delete: (id: number) => invoke<void>("delete_item", { id }),
   rename: (id: number, name: string) => invoke<Entry>("rename_template", { id, name }),
   save: (id: number, base: string, content: string) => invoke<void>("save_template", { id, base, content }),
   openFolder: () => invoke<void>("open_library_folder"),
+  readFile: (path: string) => invoke<string>("read_live_file", { path }),
+  scanInstructions: (path: string) => invoke<string[]>("scan_instruction_files", { path }),
+  openSource: (url: string) => invoke<void>("open_source_url", { url }),
 };
 
 const key = (id: number) => `agents-director.draft.v1.${id}`;

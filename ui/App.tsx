@@ -1,17 +1,21 @@
 import { useEffect, useRef, useState } from "react";
-import { Blocks, BookOpen, CodeXml, Copy, FileText, FolderOpen, GitBranch, Globe, Layers, Library, PanelRight, PanelsTopLeft, Pencil, Plus, Trash2, Upload, X } from "lucide-react";
+import { Blocks, BookOpen, CodeXml, Columns2, Copy, ExternalLink, FileText, FolderOpen, FolderSearch, GitBranch, Globe, Library, PanelRight, PanelRightOpen, PanelsTopLeft, Pencil, Plus, Sparkles, Trash2, Upload, X } from "lucide-react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { listen } from "@tauri-apps/api/event";
+import { ask, open as openDialog } from "@tauri-apps/plugin-dialog";
 import { CreateTemplate } from "./CreateTemplate";
 import { DocumentEditor } from "./DocumentEditor";
+import { DocumentToolbar, macTitlebar } from "./DocumentToolbar";
 import { RenameTemplate } from "./RenameTemplate";
 import { TemplateMenu } from "./TemplateMenu";
 import { ConflictDiff } from "./ConflictDiff";
-import { LiveFiles } from "./LiveFiles";
+import { LiveFiles, discardLiveDraft } from "./LiveFiles";
 import { SourcePreview, type SourceDocument } from "./SourcePreview";
 import { SkillsBrowser, type Skill, type SkillDocument } from "./SkillsBrowser";
 import { ExportDialog } from "./ExportDialog";
 import { CreateChoice } from "./CreateChoice";
+import { ReferencePane, type Clipping, type ReferenceDocument } from "./ReferencePane";
+import { AISettings } from "./AISettings";
 import { desktop, library, readDraft, removeDraft, storeDraft, type Document, type Draft, type Entry, type Kind } from "./library";
 
 interface OpenDocument { document: Document; draft: Draft; generation: number }
@@ -27,6 +31,8 @@ export function App() {
   const [showFiles, setShowFiles] = useState(false);
   const [section, setSection] = useState<"files" | "blueprint" | "snippet" | "discover">("blueprint");
   const [recents, setRecents] = useState<string[]>([]);
+  const [scanResults, setScanResults] = useState<string[]>();
+  const [scanError, setScanError] = useState("");
   const [sidebarWidth, setSidebarWidth] = useState(() => {
     const stored = Number(localStorage.getItem("sidebar.width"));
     return stored >= 180 && stored <= 360 ? stored : 220;
@@ -46,7 +52,19 @@ export function App() {
   const [showSkills, setShowSkills] = useState(false);
   const [exportContent, setExportContent] = useState<string>();
   const [rendered, setRendered] = useState(false);
+  const [referenceOpen, setReferenceOpen] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
+  const [aiSettings, setAiSettings] = useState<"providers" | "prompts">();
+  const [reference, setReference] = useState<ReferenceDocument>();
+  const [clippings, setClippings] = useState<Clipping[]>([]);
+  const [aiMerge, setAiMerge] = useState<(ReferenceDocument & { selected: boolean })>();
+  const [aiSourceRewrite, setAiSourceRewrite] = useState<ReferenceDocument>();
+  const [referenceWidth, setReferenceWidth] = useState(380);
+  const [insertion, setInsertion] = useState<string>();
   const selection = useRef(0);
+  const closingTabs = useRef(new Set<string>());
+  const deletingItems = useRef(new Set<number>());
+  const discardingConflict = useRef(false);
   const [menu, setMenu] = useState<{ entry: Entry; x: number; y: number }>();
   const [remoteMenu, setRemoteMenu] = useState<{ tab: Extract<Tab, { type: "remote" | "skill" }>; x: number; y: number }>();
 
@@ -94,9 +112,28 @@ export function App() {
     }
   }
 
-  function closeTab(tab: Tab) {
-    if (tab.dirty && !window.confirm(`Close "${tab.title}"? Your changes have not been saved to the document.`)) return;
-    if (tab.type === "file") window.dispatchEvent(new Event("cancel-live-file-load"));
+  async function closeTab(tab: Tab) {
+    if (closingTabs.current.has(tab.key)) return;
+    closingTabs.current.add(tab.key);
+    try {
+      if (tab.dirty) {
+        const discard = desktop
+          ? await ask(`Discard unsaved changes to "${tab.title}"?`, { title: "Unsaved changes", kind: "warning", okLabel: "Discard Changes", cancelLabel: "Cancel" })
+          : window.confirm(`Discard unsaved changes to "${tab.title}"?`);
+        if (!discard) return;
+        if (tab.type === "file") discardLiveDraft(tab.path);
+        if (tab.type === "library") {
+          removeDraft(tab.id);
+          setOpen(previous => previous?.document.entry.id === tab.id ? undefined : previous);
+        }
+      }
+    } catch (reason) {
+      setError(`Cannot discard the draft. The tab remains open. ${String(reason)}`);
+      return;
+    } finally {
+      closingTabs.current.delete(tab.key);
+    }
+    if (tab.type === "file" && activeKey === tab.key) window.dispatchEvent(new Event("cancel-live-file-load"));
     const remaining = tabs.filter(item => item.key !== tab.key);
     setTabs(remaining);
     if (activeKey !== tab.key) return;
@@ -108,6 +145,13 @@ export function App() {
 
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
+      if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.code === "BracketRight") {
+        event.preventDefault(); window.dispatchEvent(new Event("toggle-reference")); return;
+      }
+      if ((event.metaKey || event.ctrlKey) && event.altKey && !event.shiftKey && /^[1-4]$/.test(event.code.replace("Digit", ""))) {
+        const destination = (["files", "blueprint", "snippet", "discover"] as const)[Number(event.code.slice(-1)) - 1];
+        if (destination) { event.preventDefault(); setSection(destination); if (destination === "discover") setShowSkills(true); } return;
+      }
       if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
       if (event.key.toLowerCase() === "n") {
         event.preventDefault();
@@ -130,6 +174,50 @@ export function App() {
   });
 
   useEffect(() => { setRendered(false); }, [activeKey]);
+  useEffect(() => { setInsertion(undefined); setAiMerge(undefined); setAiSourceRewrite(undefined); }, [activeKey]);
+  useEffect(() => {
+    function toggle() { setReferenceOpen(previous => !previous); setInsertion(undefined); }
+    window.addEventListener("toggle-reference", toggle);
+    return () => window.removeEventListener("toggle-reference", toggle);
+  }, []);
+  useEffect(() => {
+    function toggle() { setAiOpen(previous => !previous); setInsertion(undefined); }
+    function settings(event: Event) { setAiSettings((event as CustomEvent<"providers" | "prompts">).detail ?? "providers"); }
+    function merge(event: Event) { setAiSourceRewrite(undefined); setAiMerge((event as CustomEvent<ReferenceDocument & { selected: boolean }>).detail); setAiOpen(true); }
+    function rewriteSource(event: Event) { setAiMerge(undefined); setAiSourceRewrite((event as CustomEvent<ReferenceDocument>).detail); setAiOpen(true); }
+    function insertAi(event: Event) { setAiOpen(false); setReferenceOpen(true); setRendered(false); setInsertion((event as CustomEvent<string>).detail); }
+    function snippetCreated() { void library.list().then(setEntries).catch(reason => setError(String(reason))); }
+    function collectAi(event: Event) { const clip = (event as CustomEvent<Clipping>).detail; setClippings(previous => [...previous, clip]); }
+    function shortcut(event: KeyboardEvent) { if ((event.metaKey || event.ctrlKey) && event.key === ",") { event.preventDefault(); setAiSettings("providers"); } }
+    window.addEventListener("toggle-ai", toggle); window.addEventListener("request-ai-settings", settings); window.addEventListener("request-ai-merge", merge); window.addEventListener("request-ai-rewrite-source", rewriteSource); window.addEventListener("ai-insert-content", insertAi); window.addEventListener("ai-snippet-created", snippetCreated); window.addEventListener("ai-collect", collectAi); window.addEventListener("keydown", shortcut);
+    let disposed = false; let unlisten: (() => void) | undefined;
+    if (desktop) void listen<"providers" | "prompts">("open-ai-settings", event => setAiSettings(event.payload)).then(stop => { if (disposed) stop(); else unlisten = stop; });
+    return () => { disposed = true; unlisten?.(); window.removeEventListener("toggle-ai", toggle); window.removeEventListener("request-ai-settings", settings); window.removeEventListener("request-ai-merge", merge); window.removeEventListener("request-ai-rewrite-source", rewriteSource); window.removeEventListener("ai-insert-content", insertAi); window.removeEventListener("ai-snippet-created", snippetCreated); window.removeEventListener("ai-collect", collectAi); window.removeEventListener("keydown", shortcut); };
+  }, []);
+
+  function openLibraryReference(entry: Entry) {
+    void library.read(entry.id).then(document => {
+      const content = open?.document.entry.id === entry.id ? open.draft.text : readDraft(document).text;
+      setReference({ title: entry.name, content, path: document.source?.path || document.path, url: document.source?.url, revision: document.source?.revision });
+      setReferenceOpen(true);
+    }).catch(reason => setError(String(reason)));
+  }
+
+  function openFileReference(path: string, content?: string) {
+    void (content === undefined ? library.readFile(path) : Promise.resolve(content)).then(text => {
+      setReference({ title: path.split(/[\\/]/).pop() || path, content: text, path });
+      setReferenceOpen(true);
+    }).catch(reason => setError(String(reason)));
+  }
+
+  function resizeReference(event: React.PointerEvent) {
+    event.preventDefault();
+    const start = event.clientX, width = referenceWidth;
+    function move(pointer: PointerEvent) { setReferenceWidth(Math.max(260, Math.min(700, width + start - pointer.clientX))); }
+    function end() { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", end); }
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", end, { once: true });
+  }
 
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
@@ -267,20 +355,44 @@ export function App() {
     else void load();
   }
 
+  async function discardConflict(document: OpenDocument) {
+    if (discardingConflict.current) return;
+    discardingConflict.current = true;
+    try {
+      if (!await ask("Discard the unsaved draft and use the current file on disk?", { title: "Discard draft", kind: "warning", okLabel: "Discard Draft", cancelLabel: "Cancel" })) return;
+      await perform(async () => {
+        const latest = await library.read(document.document.entry.id);
+        storeDraft(latest.entry.id, { base: latest.content, text: latest.content });
+        setTabs(previous => previous.map(tab => tab.key === `library:${latest.entry.id}` ? { ...tab, dirty: false } : tab));
+        display(latest);
+      });
+    } catch (reason) {
+      setError(`Cannot confirm discarding the draft. ${String(reason)}`);
+    } finally {
+      discardingConflict.current = false;
+    }
+  }
+
   function fork(entry: Entry) {
     void perform(async () => {
-      const source = open?.document.entry.id === entry.id
-        ? open.draft.text : readDraft(await library.read(entry.id)).text;
-      const created = await library.create(`${entry.name} copy`, source, entry.kind === "template" ? "blueprint" : entry.kind);
+      const document = open?.document.entry.id === entry.id ? open.document : await library.read(entry.id);
+      const content = open?.document.entry.id === entry.id ? open.draft.text : readDraft(document).text;
+      const created = await library.create(`${entry.name} copy`, content, entry.kind === "template" ? "blueprint" : entry.kind, document.source || undefined);
       setEntries(await library.list());
       display(created);
     });
   }
 
-  function remove(entry: Entry) {
-    if (!window.confirm(`Delete "${entry.name}" and its saved content and draft?`)) return;
-    selection.current++;
-    void perform(async () => {
+  async function remove(entry: Entry) {
+    if (deletingItems.current.has(entry.id)) return;
+    deletingItems.current.add(entry.id);
+    try {
+      const confirmed = await ask(`Delete "${entry.name}" and its saved content and draft?`, {
+        title: "Delete document", kind: "warning", okLabel: "Delete", cancelLabel: "Cancel",
+      });
+      if (!confirmed) return;
+      selection.current++;
+      await perform(async () => {
       await library.delete(entry.id);
       removeDraft(entry.id);
       const remaining = await library.list();
@@ -293,7 +405,12 @@ export function App() {
       } else if (open?.document.entry.id === entry.id) {
         setOpen(undefined);
       }
-    });
+      });
+    } catch (reason) {
+      setError(`Cannot confirm deletion. The document was not deleted. ${String(reason)}`);
+    } finally {
+      deletingItems.current.delete(entry.id);
+    }
   }
 
   function copyPath(entry: Entry) {
@@ -320,16 +437,24 @@ export function App() {
     window.addEventListener("pointerup", end, { once: true });
   }
 
-  return <div className="shell" style={{ gridTemplateColumns: `48px ${sidebarWidth}px minmax(0, 1fr)` }} aria-busy={busy} inert={busy}>
+  async function scanDirectory() {
+    try {
+      setScanError("");
+      const path = await openDialog({ directory: true, multiple: false });
+      if (path) setScanResults(await library.scanInstructions(path));
+    } catch (reason) { setScanError(`Directory scan failed: ${String(reason)}`); }
+  }
+
+  return <div className={macTitlebar ? "shell mac-overlay" : "shell"} style={{ gridTemplateColumns: `48px ${sidebarWidth}px minmax(0, 1fr)` }} aria-busy={busy} inert={busy}>
+    {macTitlebar && <div id="native-toolbar" data-tauri-drag-region />}
     <div className="rail" aria-label="Navigation">
-      <span className="rail-brand" title="Agents Director"><Layers size={20} aria-hidden="true" /></span>
       {([
         ["files", FileText, "Files"],
         ["blueprint", Library, "Blueprints"],
         ["snippet", Blocks, "Snippets"],
         ["discover", Globe, "Discover"],
-      ] as const).map(([id, Icon, label]) =>
-        <button key={id} className={section === id ? "selected" : ""} aria-label={label} title={label}
+      ] as const).map(([id, Icon, label], index) =>
+        <button key={id} className={section === id ? "selected" : ""} aria-label={`${label} (⌥⌘${index + 1})`} title={`${label} (⌥⌘${index + 1})`}
           onClick={() => { setSection(id); if (id === "discover") setShowSkills(true); }}>
           <Icon size={19} aria-hidden="true" />
         </button>)}
@@ -338,8 +463,11 @@ export function App() {
       {section === "files" && <div>
         <div className="section-title"><h2>Files</h2><span>
           <button className="icon-action" aria-label="Open file (⌘O)" title="Open file (⌘O)" onClick={() => window.dispatchEvent(new Event("request-open-live-file"))}><FolderOpen size={16} /></button>
+          <button className="icon-action" aria-label="Scan directory" title="Scan directory for instructions" onClick={() => void scanDirectory()}><FolderSearch size={16} /></button>
           <button className="icon-action" aria-label="Open remote document (⇧⌥O)" title="Open remote document (⇧⌥O)" onClick={() => setShowSources(true)}><Globe size={16} /></button>
         </span></div>
+        {scanError && <p role="alert">{scanError}</p>}
+        {scanResults && <><div className="scan-heading">Scanned files <button className="icon-action" title="Clear scan results" aria-label="Clear scan results" onClick={() => setScanResults(undefined)}><X size={14} /></button></div><nav aria-label="Scanned files">{scanResults.map(path => <button key={path} title={path} onClick={() => window.dispatchEvent(new CustomEvent("activate-live-file", { detail: path }))}>{path.split(/[\\/]/).pop()}<small>{path}</small></button>)}{!scanResults.length && <p>No instruction files found.</p>}</nav></>}
         <nav aria-label="Recent files">{recents.map(path => <button key={path} title={path}
           onContextMenu={event => { event.preventDefault(); window.dispatchEvent(new CustomEvent("live-file-context-menu", { detail: { path, x: event.clientX, y: event.clientY } })); }}
           onClick={() => window.dispatchEvent(new CustomEvent("activate-live-file", { detail: path }))}>{path.split(/[\\/]/).pop()}<small>{path}</small></button>)}</nav>
@@ -379,7 +507,7 @@ export function App() {
       <div className="sidebar-resize" role="separator" aria-label="Resize sidebar" onPointerDown={resizeSidebar} />
     </aside>
     <div className="workspace">
-    <div className="tabs" role="tablist" aria-label="Open items">
+    <div className="tabs" role="tablist" aria-label="Open items" onClick={event => { if (event.target === event.currentTarget) setShowCreateChoice(true); }}>
       {tabs.map(tab => <div key={tab.key} className={activeKey === tab.key ? "tab active" : "tab"}
         onMouseDown={event => { if (event.button === 1) event.preventDefault(); }}
         onAuxClick={event => { if (event.button === 1) { event.preventDefault(); closeTab(tab); } }}>
@@ -398,21 +526,18 @@ export function App() {
         <button className="close-tab" aria-label={`Close ${tab.title}`} onClick={() => closeTab(tab)}><X size={14} aria-hidden="true" /></button>
       </div>)}
     </div>
+    <div className="workspace-content">
     {!showFiles && section !== "discover" && (activeKey?.startsWith("skill:") || activeKey?.startsWith("remote:")) && (() => {
       const tab = tabs.find(item => item.key === activeKey);
       if (!tab || (tab.type !== "skill" && tab.type !== "remote")) return null;
       const content = tab.type === "skill" ? tab.document.content : tab.source.content;
       const location = tab.type === "skill" ? tab.document.source_repo || tab.document.url : `${tab.source.repository}/blob/${tab.source.revision}/${tab.source.path}`;
       const revision = tab.type === "skill" ? tab.document.revision : tab.source.revision;
-      return <main><header className="document-head"><div><h1>{tab.title}</h1></div><div className="actions">
-          <button className="icon-action" title="Copy document (⇧⌘C)" aria-label="Copy document (⇧⌘C)" onClick={() => window.dispatchEvent(new Event("copy-document"))}><Copy size={18} /></button>
-          <button className="icon-action" title="Fork" aria-label="Fork" onClick={() => void perform(async () => { const document = await library.create(`${tab.title} copy`, content, "blueprint"); setEntries(await library.list()); display(document); })}><GitBranch size={18} /></button>
-          <button className="icon-action" title="Export" aria-label="Export" onClick={() => setExportContent(content)}><Upload size={18} /></button>
-          <button className="icon-action" title={rendered ? "View Markdown source" : "View rendered Markdown"} aria-label={rendered ? "View Markdown source" : "View rendered Markdown"} onClick={() => setRendered(!rendered)}>{rendered ? <CodeXml size={18} /> : <BookOpen size={18} />}</button>
-          <button className="icon-action" title="Toggle inspector" aria-label="Toggle inspector" onClick={() => window.dispatchEvent(new Event("toggle-inspector"))}><PanelRight size={18} /></button>
-        </div></header>
-        <p className="skill-source">{location}{revision ? ` · ${revision}` : ""}</p>
-        <DocumentEditor key={tab.key} content={content} base={content} readOnly onEdit={() => {}} rendered={rendered} setRendered={setRendered} status="Read-only" />
+      return <main><DocumentToolbar><div><h1 title={`${location}${revision ? ` · ${revision}` : ""}`}>{tab.title} <small className="source-caption">{revision ? revision.slice(0, 8) : "Remote"}</small></h1></div><div className="actions">
+          <button className="icon-action" title={rendered ? "View Markdown source (⇧⌘X)" : "View rendered Markdown (⇧⌘X)"} aria-label={rendered ? "View Markdown source (⇧⌘X)" : "View rendered Markdown (⇧⌘X)"} onClick={() => setRendered(!rendered)}>{rendered ? <CodeXml size={18} /> : <BookOpen size={18} />}</button>
+          <button className="icon-action" title="Toggle inspector (⌘I)" aria-label="Toggle inspector (⌘I)" onClick={() => window.dispatchEvent(new Event("toggle-inspector"))}><PanelRight size={18} /></button>
+        </div></DocumentToolbar>
+        <DocumentEditor key={tab.key} content={content} base={content} readOnly onEdit={() => {}} rendered={rendered} setRendered={setRendered} status="Read-only" frontmatter={tab.type === "skill"} onExport={() => setExportContent(content)} onFork={() => void perform(async () => { const document = await library.create(`${tab.title} copy`, content, "blueprint"); setEntries(await library.list()); display(document); })} />
       </main>;
     })()}
     {!showFiles && section !== "discover" && !activeKey?.startsWith("skill:") && !activeKey?.startsWith("remote:") && <main>
@@ -421,18 +546,10 @@ export function App() {
         The file changed while this draft was open. Create a copy of the current text to keep it separately.
         <ConflictDiff base={open.draft.base} disk={open.document.content} draft={open.draft.text} />
         <button onClick={() => setCreating({ kind: open.document.entry.kind === "template" ? "blueprint" : open.document.entry.kind, copy: true })}>Create a copy</button>
-        <button onClick={() => {
-          if (!window.confirm("Discard the unsaved draft and use the current file on disk?")) return;
-          void perform(async () => {
-          const latest = await library.read(open.document.entry.id);
-          storeDraft(latest.entry.id, { base: latest.content, text: latest.content });
-          setTabs(previous => previous.map(tab => tab.key === `library:${latest.entry.id}` ? { ...tab, dirty: false } : tab));
-          display(latest);
-          });
-        }}>Discard draft and use disk version</button>
+        <button onClick={() => void discardConflict(open)}>Discard draft and use disk version</button>
       </div>}
       {open ? <>
-        <header className="document-head">
+        <DocumentToolbar>
           <div>{editingTitle === open.document.entry.id ? <input ref={titleInput} className="title-input" autoFocus value={titleDraft} onChange={event => setTitleDraft(event.target.value)} onKeyDown={event => {
             if (event.key === "Escape") setEditingTitle(undefined);
             if (event.key === "Enter") event.currentTarget.blur();
@@ -448,21 +565,23 @@ export function App() {
           }} /> : <h1 onDoubleClick={() => { if (desktop) setRenaming(open.document.entry); }}
             onContextMenu={event => { if (desktop) { event.preventDefault(); setMenu({ entry: open.document.entry, x: event.clientX, y: event.clientY }); } }}>{open.document.entry.name}</h1>}</div>
           {desktop && <div className="actions">
-            <button className="icon-action" aria-label="Fork" title="Fork" onClick={() => fork(open.document.entry)}><GitBranch size={18} aria-hidden="true" /></button>
-            <button className="icon-action" aria-label="Copy document (⇧⌘C)" title="Copy document (⇧⌘C)" onClick={() => window.dispatchEvent(new Event("copy-document"))}><Copy size={18} aria-hidden="true" /></button>
-            <button className="icon-action" aria-label="Rename" title="Rename" onClick={() => setRenaming(open.document.entry)}><Pencil size={18} aria-hidden="true" /></button>
-            <button className="icon-action" aria-label="Delete" title="Delete" onClick={() => remove(open.document.entry)}><Trash2 size={18} aria-hidden="true" /></button>
-            <button className="icon-action" aria-label="Export" title="Export" onClick={() => setExportContent(open.draft.text)}><Upload size={18} aria-hidden="true" /></button>
-            <button className="primary" disabled={!dirty || !!conflict} onClick={() => void save()}>Save changes</button>
-            <button className="icon-action" aria-label={rendered ? "View Markdown source" : "View rendered Markdown"} title={rendered ? "View Markdown source" : "View rendered Markdown"} onClick={() => setRendered(!rendered)}>{rendered ? <CodeXml size={18} /> : <BookOpen size={18} />}</button>
-            <button className="icon-action" aria-label="Toggle inspector" title="Toggle inspector" onClick={() => window.dispatchEvent(new Event("toggle-inspector"))}><PanelRight size={18} /></button>
+            <button className="icon-action" aria-label="Toggle AI Assistant" title="Toggle AI Assistant" onClick={() => setAiOpen(!aiOpen)}><Sparkles size={18} /></button>
+            {open.document.source?.url && <button className="icon-action" aria-label="Open original source" title={`Open original source: ${open.document.source.title}`} onClick={() => void library.openSource(open.document.source!.url!).catch(reason => setError(String(reason)))}><ExternalLink size={18} /></button>}
+            <button className="icon-action" aria-label="Toggle reference pane (⌃])" title="Toggle reference pane (⌃])" onClick={() => { setReferenceOpen(!referenceOpen); setInsertion(undefined); }}><Columns2 size={18} /></button>
+            <button className="icon-action" aria-label={rendered ? "View Markdown source (⇧⌘X)" : "View rendered Markdown (⇧⌘X)"} title={rendered ? "View Markdown source (⇧⌘X)" : "View rendered Markdown (⇧⌘X)"} onClick={() => setRendered(!rendered)}>{rendered ? <CodeXml size={18} /> : <BookOpen size={18} />}</button>
+            <button className="icon-action" aria-label="Toggle inspector (⌘I)" title="Toggle inspector (⌘I)" onClick={() => window.dispatchEvent(new Event("toggle-inspector"))}><PanelRight size={18} /></button>
           </div>}
-        </header>
-        <DocumentEditor key={`${open.document.entry.id}:${open.generation}`} content={open.draft.text} base={open.draft.base} onEdit={edit} readOnly={!desktop} rendered={rendered} setRendered={setRendered} status={desktop ? dirty ? "Unsaved changes" : "Saved locally" : "Read-only"} />
+        </DocumentToolbar>
+        <DocumentEditor key={`${open.document.entry.id}:${open.generation}`} documentKey={`library:${open.document.entry.id}`} content={open.draft.text} base={open.draft.base} onEdit={edit} readOnly={!desktop} rendered={rendered} setRendered={setRendered} status={desktop ? dirty ? "Unsaved changes" : "Saved locally" : "Read-only"} referenceOpen={referenceOpen} aiOpen={aiOpen} reference={reference} aiMerge={aiMerge} aiSourceRewrite={aiSourceRewrite} documentName={open.document.entry.name} insertion={insertion} onInsertionDone={() => setInsertion(undefined)} onExport={() => setExportContent(open.draft.text)} onFork={desktop ? () => fork(open.document.entry) : undefined} />
       </> : <div className="empty-state"><PanelsTopLeft size={30} /><strong>No document open</strong><span>Open an existing file or create a blueprint to get started.</span><button onClick={() => window.dispatchEvent(new Event("request-open-live-file"))}>Open file</button><button onClick={() => setShowCreateChoice(true)}>Create new</button></div>}
     </main>}
-    {desktop && <LiveFiles active={showFiles && section !== "discover"} onOpened={openFileTab} onRecents={setRecents} onDirty={(path, dirty) => setTabs(previous => previous.map(tab => tab.key === `file:${path}` ? { ...tab, dirty } : tab))} />}
-    {showSkills && <SkillsBrowser active={section === "discover"} onOpen={(skill, document) => {
+    {desktop && <LiveFiles active={showFiles && section !== "discover"} onOpened={openFileTab} onRecents={setRecents} onDirty={(path, dirty) => setTabs(previous => previous.map(tab => tab.key === `file:${path}` ? { ...tab, dirty } : tab))} referenceOpen={referenceOpen} aiOpen={aiOpen} reference={reference} aiMerge={aiMerge} aiSourceRewrite={aiSourceRewrite} insertion={insertion} onInsertionDone={() => setInsertion(undefined)} onReference={openFileReference} onFork={(path, content) => void perform(async () => { const name = path.split(/[\\/]/).pop() || "Document"; const document = await library.create(`${name} copy`, content, "blueprint"); setEntries(await library.list()); display(document); })} />}
+    {showSkills && <SkillsBrowser active={section === "discover"} onReference={(skill, document) => {
+      setReference({ title: skill.title, content: document.content, url: document.source_repo || document.url, revision: document.revision || undefined });
+      setReferenceOpen(true);
+      const tab = tabs.find(item => item.key === activeKey);
+      setSection(tab?.type === "library" && entries.find(entry => entry.id === tab.id)?.kind === "snippet" ? "snippet" : tab?.type === "library" ? "blueprint" : "files");
+    }} onOpen={(skill, document) => {
       selection.current++;
       const tab: Tab = { key: `skill:${skill.slug}`, title: skill.title, type: "skill", skill, document };
       setTabs(previous => previous.some(item => item.key === tab.key) ? previous.map(item => item.key === tab.key ? tab : item) : [...previous, tab]);
@@ -470,7 +589,10 @@ export function App() {
       setShowFiles(false);
       setSection("files");
     }} />}
+    {referenceOpen && section !== "discover" && <div className="reference-container" style={{ width: referenceWidth, display: aiOpen ? "none" : undefined }}><div className="reference-resize" role="separator" aria-label="Resize reference pane" onPointerDown={resizeReference} /><ReferencePane entries={entries} recents={recents} reference={reference} clippings={clippings} setClippings={setClippings} setReference={document => { setReference(document); setAiMerge(undefined); setAiSourceRewrite(undefined); }} onClose={() => { setReferenceOpen(false); setInsertion(undefined); }} canInsert={!!activeKey && (activeKey.startsWith("library:") || activeKey.startsWith("file:"))} onInsert={content => { setRendered(false); setInsertion(content); }} onCancelInsert={() => setInsertion(undefined)} onCreated={() => { void library.list().then(setEntries).catch(reason => setError(String(reason))); }} /></div>}
     </div>
+    </div>
+    {aiSettings && <AISettings initial={aiSettings} onClose={() => { setAiSettings(undefined); window.dispatchEvent(new Event("ai-settings-closed")); }} />}
     {creating && <CreateTemplate kind={creating.kind} blueprints={entries.filter(entry => entry.kind !== "snippet")} currentName={creating.copy ? open?.document.entry.name : undefined} copyCurrent={creating.copy} onClose={() => setCreating(undefined)}
       onCreate={(name, copy, templateId) => {
         setCreating(undefined);
@@ -510,6 +632,7 @@ export function App() {
     {exportContent !== undefined && <ExportDialog content={exportContent} onClose={() => setExportContent(undefined)} />}
     {menu && <TemplateMenu name={menu.entry.name} x={menu.x} y={menu.y} onClose={() => setMenu(undefined)}
       actions={[
+        { label: "Open as Reference", icon: PanelRightOpen, onSelect: () => { setMenu(undefined); openLibraryReference(menu.entry); } },
         { label: "Fork", icon: GitBranch, onSelect: () => { setMenu(undefined); fork(menu.entry); } },
         { label: "Rename", icon: Pencil, onSelect: () => { setMenu(undefined); setRenaming(menu.entry); } },
         { label: "Copy document", icon: Copy, onSelect: () => {
@@ -532,6 +655,7 @@ export function App() {
         { label: "Copy path to file", icon: Copy, onSelect: () => { setMenu(undefined); copyPath(menu.entry); } },
       ]} />}
     {remoteMenu && <TemplateMenu name={remoteMenu.tab.title} x={remoteMenu.x} y={remoteMenu.y} onClose={() => setRemoteMenu(undefined)} actions={[
+      { label: "Open as Reference", icon: PanelRightOpen, onSelect: () => { const tab = remoteMenu.tab; setRemoteMenu(undefined); setReference(tab.type === "skill" ? { title: tab.title, content: tab.document.content, url: tab.document.source_repo || tab.document.url, revision: tab.document.revision || undefined } : { title: tab.title, content: tab.source.content, url: tab.source.source_url, path: tab.source.path, revision: tab.source.revision }); setReferenceOpen(true); } },
       { label: "Copy document", icon: Copy, onSelect: () => {
         const tab = remoteMenu.tab;
         setRemoteMenu(undefined);

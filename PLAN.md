@@ -11,6 +11,8 @@
 - [x] Allow double-click rename from the template sidebar and active title.
 - [x] Add an isolated Codex app-server initialization probe.
 - [ ] Verify and harden file replacement against external changes between the comparison and replacement.
+  - [x] Serialize saves within the app and detect common file substitution and metadata changes before replacement.
+  - [ ] Address the remaining race with non-cooperating external writers across supported filesystems.
 - [ ] Validate packaged applications and native permissions on macOS, Linux, and Windows.
 
 ## Files and library
@@ -20,10 +22,12 @@
 - [x] Open blueprints, snippets, live files, and marketplace skills in tabs.
 - [x] Preserve live-file drafts, show conflict diffs, and offer saving a copy to a new path for missing or read-only files.
 - [ ] Verify live-file recovery and conflict handling in the desktop app on supported platforms, including concurrent external edits.
+  - [x] Verify macOS keyboard save, draft recovery after restart, and conflict cancellation with an externally changed file.
 - [x] Add snippets and blueprints with independent Markdown content in the application-data directory.
 - [x] Provide right-click Fork and a visible Fork action for templates. Each fork is independent.
 - [x] Create, rename, fork, and delete snippets and blueprints. Provide right-click Fork and an accessible equivalent for each.
 - [x] Delete templates with confirmation.
+- [x] Use native confirmations for deleting items and discarding conflicting drafts.
 - [x] Expose the library directory through the desktop app.
 
 ## Sources and composition
@@ -55,6 +59,28 @@
 - [ ] Display filesystem instruction discovery, token counts, and runner-confirmed loaded paths.
 - [ ] Stream side-by-side responses, actions, file changes, errors, and partial results. Support cancellation.
 - [ ] Save reusable prompts and expected behaviors. Assess observable command, tool, file, response, and confirmation expectations with evidence. Persist history and revisions.
+
+## Document composition
+
+- [x] Add a resizable, read-only reference pane with a source browser and preserve the destination editor while browsing.
+- [x] Extract original Markdown blocks and sections, or select exact passages in source view.
+- [x] Add visual insertion points, cancellation, a placement preview, and a single undoable editor transaction.
+- [x] Save extracted Markdown as an independent snippet with source metadata.
+- [ ] Verify the complete composition flow, including immediate undo, local files, remote sources, and recovery across supported platforms.
+  - [x] Verify macOS insertion and undo in a local file, GitHub reference loading, and snippet/source persistence across restart.
+- [ ] Improve rendered-text selection mapping and reference navigation where source ranges can be mapped safely.
+
+## AI-assisted editing
+
+- [x] Add OpenAI-compatible provider configuration, system credential storage, model discovery, streaming, cancellation, and endpoint validation.
+- [x] Add persistent prompt overrides, request previews, local prompt resolution, and explicit remote-provider disclosure.
+- [x] Add document and selection transformations, reference merge, custom-text references, and temporary clippings.
+- [x] Add local change review, selective acceptance, stale-document checks, and undoable editor application.
+- [ ] Verify provider connections, streaming, cancellation, credential storage, proposal review, undo, and settings on macOS, Linux, and Windows.
+- [ ] Preserve in-progress generation while switching documents; currently it is cancelled when the document editor closes.
+- [ ] Add schema-constrained output where supported, plus a validated fallback for models that cannot stream or return structured JSON.
+- [ ] Improve selective-change grouping and Markdown validation for complex dependent edits.
+- [ ] Add drag-and-drop clippings and improve selection actions and source-context inspection.
 
 ## Acceptance
 

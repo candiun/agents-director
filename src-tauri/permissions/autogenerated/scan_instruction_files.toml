@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-scan-instruction-files"
+description = "Enables scanning a selected directory for instruction files."
+commands.allow = ["scan_instruction_files"]

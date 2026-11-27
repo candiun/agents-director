@@ -7,6 +7,10 @@
 - Keep Codex protocol code in `crates/codex-runner`. Start a fresh isolated session for each side of any future comparison.
 - The project instructions here apply to contributors. The editable starter shipped to users lives in `templates/project-instructions.md`.
 
+| wow | wow |
+|--|--|
+| ewq | ewq |
+
 ## Rust practices
 
 - Borrow inputs as `&Path` and `&str`. Own values that outlive the call, cross task boundaries, or need mutation. Keep types and fields private until another module needs them.
@@ -18,7 +22,15 @@
 
 ## Verify changes
 
-Run `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, and `cargo test --workspace --all-targets --locked` for Rust changes. Use temporary directories for storage tests. Run `npm run build` for UI or IPC changes and check the affected flow through `npm run desktop`.
+Run formatting, linting, and build checks appropriate to the change. Do not run or add tests unless explicitly requested. List the developer's manual verification steps in the final response.
+
+## Interface practices
+
+- Keep related controls compact, aligned, and consistent across sections. Avoid duplicate actions and persistent implementation details in the interface.
+- Preserve list ordering while users navigate, document drafts, and existing undo history. Require explicit confirmation before destructive changes.
+- Show source metadata concisely without altering imported Markdown. Explain technical metrics in plain language and avoid unsupported quality labels or thresholds.
+- Provide meaningful icon labels, keyboard shortcuts, accessible focus states, and consistent light and dark styling.
+- Preserve editor line-number alignment, readable line spacing, and predictable selection and insertion behavior.
 
 ## Ways of coding
 
@@ -43,6 +55,5 @@ Comment only the why the code cannot show, in one line.
 Bug fix: before you edit, grep every caller of the function you touch, then fix the root cause once in the shared code.
 Code you move or merge keeps its error handling and validation.
 Between options of equal size, take the one that is correct on edge cases.
-Lazy code without its check is unfinished: new non-trivial logic (a branch, a loop, a parser, money or security, or a whole new script or app) leaves one small test or an assert-based self-check. Trivial changes need none.
 A shortcut with a known limit gets a code comment in this form: shortcut: <the limit>, <when to upgrade>.
 Never cut: validation at trust boundaries, error handling that prevents data loss, security, accessibility, the calibration real hardware needs, anything the user asked for.

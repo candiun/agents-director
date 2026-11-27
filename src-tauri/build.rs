@@ -1,6 +1,14 @@
 fn main() {
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
+            "ai_providers",
+            "ai_save_provider",
+            "ai_delete_provider",
+            "ai_models",
+            "ai_prompts",
+            "ai_save_prompt",
+            "ai_start",
+            "ai_cancel",
             "list_templates",
             "read_template",
             "create_template",

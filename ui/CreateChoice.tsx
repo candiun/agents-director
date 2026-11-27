@@ -6,6 +6,10 @@ export function CreateChoice({ onClose, onCreate }: { onClose: () => void; onCre
   const [selected, setSelected] = useState<"blueprint" | "snippet">("blueprint");
   useEffect(() => { dialog.current?.showModal(); }, []);
   return <dialog ref={dialog} onCancel={onClose} aria-labelledby="create-choice-heading"
+    onClick={event => {
+      const bounds = event.currentTarget.getBoundingClientRect();
+      if (event.target === event.currentTarget && (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom)) onClose();
+    }}
     onKeyDown={event => {
       if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
         event.preventDefault();

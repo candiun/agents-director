@@ -1,16 +1,123 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ai;
 mod library;
 mod live_file;
+mod scan;
 mod skills;
 mod sources;
-use library::{Document, Entry, Kind, Library};
+use library::{Document, Entry, Kind, Library, SourceMetadata};
 use std::path::PathBuf;
 use std::sync::Mutex;
 use tauri::{Emitter, Manager, State};
 
 struct AppData(PathBuf);
 struct RecentFiles(Mutex<Vec<String>>);
+
+#[tauri::command]
+async fn ai_providers(data: State<'_, AppData>) -> Result<Vec<ai::Provider>, String> {
+    let root = data.0.clone();
+    tauri::async_runtime::spawn_blocking(move || ai::providers(&root))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn ai_save_provider(
+    data: State<'_, AppData>,
+    input: ai::ProviderInput,
+) -> Result<(), String> {
+    let root = data.0.clone();
+    tauri::async_runtime::spawn_blocking(move || ai::save(&root, input))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn ai_delete_provider(data: State<'_, AppData>, id: i64) -> Result<(), String> {
+    let root = data.0.clone();
+    tauri::async_runtime::spawn_blocking(move || ai::delete(&root, id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn ai_models(data: State<'_, AppData>, id: i64) -> Result<Vec<String>, String> {
+    ai::models(data.0.clone(), id).await
+}
+#[tauri::command]
+async fn ai_prompts(
+    data: State<'_, AppData>,
+) -> Result<std::collections::HashMap<String, String>, String> {
+    let root = data.0.clone();
+    tauri::async_runtime::spawn_blocking(move || ai::prompts(&root))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn ai_save_prompt(
+    data: State<'_, AppData>,
+    operation: String,
+    template: Option<String>,
+) -> Result<(), String> {
+    let root = data.0.clone();
+    tauri::async_runtime::spawn_blocking(move || ai::save_prompt(&root, &operation, template))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+fn ai_start(
+    app: tauri::AppHandle,
+    data: State<'_, AppData>,
+    requests: State<'_, ai::Requests>,
+    id: i64,
+    request_id: String,
+    operation: String,
+    template: String,
+    context: std::collections::HashMap<String, String>,
+) -> Result<(), String> {
+    let prompt = ai::resolve(&operation, &template, &context)?;
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    let mut running = requests.0.lock().map_err(|e| e.to_string())?;
+    if running.contains_key(&request_id) {
+        return Err("Request is already running.".into());
+    }
+    running.insert(request_id.clone(), tx);
+    let root = data.0.clone();
+    tauri::async_runtime::spawn(async move {
+        ai::generate(app.clone(), root, id, request_id.clone(), prompt, rx).await;
+        if let Ok(mut running) = app.state::<ai::Requests>().0.lock() {
+            running.remove(&request_id);
+        }
+    });
+    Ok(())
+}
+#[tauri::command]
+fn ai_cancel(requests: State<'_, ai::Requests>, request_id: String) -> Result<(), String> {
+    if let Some(cancel) = requests
+        .0
+        .lock()
+        .map_err(|e| e.to_string())?
+        .get(&request_id)
+    {
+        let _ = cancel.send(true);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn open_source_url(url: String) -> Result<(), String> {
+    let parsed = url::Url::parse(&url).map_err(|error| error.to_string())?;
+    if parsed.scheme() != "https"
+        || parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return Err("Only HTTPS source URLs can be opened.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        tauri_plugin_opener::open_url(url, None::<&str>).map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
 
 #[tauri::command]
 fn update_recent_files(
@@ -65,6 +172,11 @@ async fn search_skills(query: String, offset: usize) -> Result<skills::SkillPage
 }
 
 #[tauri::command]
+async fn popular_skills(range: String) -> Result<Vec<skills::Skill>, String> {
+    skills::popular(&range).await
+}
+
+#[tauri::command]
 async fn preview_skill(slug: String) -> Result<skills::SkillDocument, String> {
     skills::preview(&slug).await
 }
@@ -80,6 +192,14 @@ async fn preview_repository(
 #[tauri::command]
 async fn read_live_file(path: PathBuf) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || live_file::read(&path))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn scan_instruction_files(path: PathBuf) -> Result<Vec<PathBuf>, String> {
+    tauri::async_runtime::spawn_blocking(move || scan::scan(&path))
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())
@@ -154,8 +274,13 @@ async fn create_template(
     name: String,
     content: String,
     kind: Kind,
+    source: Option<SourceMetadata>,
 ) -> Result<Document, String> {
-    with_library(&data, move |library| library.create(&name, &content, kind)).await
+    with_library(&data, move |library| match source {
+        Some(source) => library.create_with_source(&name, &content, kind, Some(source)),
+        None => library.create(&name, &content, kind),
+    })
+    .await
 }
 
 #[tauri::command]
@@ -195,10 +320,33 @@ fn main() -> tauri::Result<()> {
         .setup(|app| {
             app.manage(AppData(app.path().app_data_dir()?));
             app.manage(RecentFiles(Mutex::new(Vec::new())));
+            app.manage(ai::Requests::default());
             #[cfg(target_os = "macos")]
             {
                 use tauri::menu::{Menu, MenuItem, Submenu};
                 let menu = Menu::default(app.handle())?;
+                if let Some(application) = menu
+                    .items()?
+                    .first()
+                    .and_then(|item| item.as_submenu().cloned())
+                {
+                    let settings = MenuItem::with_id(
+                        app,
+                        "ai-settings",
+                        "Settings…",
+                        true,
+                        Some("CmdOrCtrl+,"),
+                    )?;
+                    let prompts = MenuItem::with_id(
+                        app,
+                        "ai-prompts",
+                        "Edit AI Prompts…",
+                        true,
+                        None::<&str>,
+                    )?;
+                    application.insert(&settings, 1)?;
+                    application.insert(&prompts, 2)?;
+                }
                 let open = MenuItem::with_id(app, "open-file", "Open…", true, Some("CmdOrCtrl+O"))?;
                 let remote = MenuItem::with_id(
                     app,
@@ -232,7 +380,16 @@ fn main() -> tauri::Result<()> {
             Ok(())
         })
         .on_menu_event(|app, event| {
-            if event.id() == "open-file" {
+            if event.id() == "ai-settings" || event.id() == "ai-prompts" {
+                let _ = app.emit(
+                    "open-ai-settings",
+                    if event.id() == "ai-prompts" {
+                        "prompts"
+                    } else {
+                        "providers"
+                    },
+                );
+            } else if event.id() == "open-file" {
                 let _ = app.emit("open-live-file", ());
             } else if event.id() == "open-remote" {
                 let _ = app.emit("open-remote-file", ());
@@ -253,6 +410,15 @@ fn main() -> tauri::Result<()> {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            ai_providers,
+            ai_save_provider,
+            ai_delete_provider,
+            ai_models,
+            ai_prompts,
+            ai_save_prompt,
+            ai_start,
+            ai_cancel,
+            open_source_url,
             list_templates,
             read_template,
             create_template,
@@ -261,10 +427,12 @@ fn main() -> tauri::Result<()> {
             save_template,
             open_library_folder,
             read_live_file,
+            scan_instruction_files,
             save_live_file,
             save_live_copy,
             preview_repository,
             search_skills,
+            popular_skills,
             preview_skill,
             update_recent_files,
             inspect_export,

@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-popular-skills"
+description = "Enables loading the marketplace leaderboard."
+commands.allow = ["popular_skills"]
