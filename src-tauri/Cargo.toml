@@ -28,7 +28,7 @@ keyring = { version = "3.6.3", features = ["apple-native", "windows-native", "sy
 tokio = { version = "1", features = ["sync", "time"] }
 futures-util = "0.3"
 eventsource-stream = "0.2.3"
-jsonwebtoken = "9"
+jsonwebtoken = "10"
 sha2 = "0.10"
 rand = "0.8"
 uuid = { version = "1", features = ["v4"] }
