@@ -4,6 +4,8 @@
 
 Edit `AGENTS.md` and other Markdown files, build a reusable library, and bring useful instructions together in one place. Agents Director runs on macOS, Linux, and Windows. AI assistance is optional.
 
+![Agents Director editing a Markdown blueprint](media/editor.png)
+
 ## Make instructions easier to work with
 
 - **Edit real files.** Open Markdown from disk, work in tabs, and save changes back to the original location. External changes and unsaved drafts are handled explicitly.
@@ -12,6 +14,18 @@ Edit `AGENTS.md` and other Markdown files, build a reusable library, and bring u
 - **Discover ideas.** Browse the SkillMD catalog and preview GitHub Markdown documents without executing repository code.
 - **Understand the document.** Inspect a Markdown outline and locally calculated statistics, including estimated tokens and token distribution by section.
 - **Review AI suggestions.** Configure an optional provider, propose edits or merge reference content, and review selected changes before applying them. The editor remains in control of the file.
+
+### Compose with a reference
+
+Keep a source open alongside your document while deciding which instructions to use.
+
+![A blueprint beside custom reference text](media/composition.png)
+
+### Inspect your instructions
+
+See estimated tokens, document statistics, and section distribution without sending content to a service.
+
+![Document statistics and estimated tokens](media/statistics.png)
 
 Editing, library management, and export work offline. GitHub, marketplace discovery, and remote AI providers require network access. Local models can be used with an OpenAI-compatible endpoint such as LM Studio. API keys are stored in platform credential storage.
 
