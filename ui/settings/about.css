@@ -1,0 +1,32 @@
+.about-dialog {
+  position: relative;
+  width: min(400px, 90vw);
+  text-align: center;
+}
+.about-dialog img {
+  width: 76px;
+  height: 76px;
+}
+.about-dialog h2 {
+  margin: 8px 0 0;
+}
+.about-dialog p {
+  color: var(--muted);
+}
+.about-close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+}
+.about-links {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  border-top: 1px solid var(--line);
+  padding-top: 14px;
+}
+.about-links button {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}

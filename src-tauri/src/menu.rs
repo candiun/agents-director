@@ -64,6 +64,10 @@ pub(crate) fn configure(app: &mut tauri::App<tauri::Wry>) -> tauri::Result<()> {
             .first()
             .and_then(|item| item.as_submenu().cloned())
         {
+            application.remove_at(0)?;
+            let about =
+                MenuItem::with_id(app, "about-agents-director", "About", true, None::<&str>)?;
+            application.insert(&about, 0)?;
             let settings =
                 MenuItem::with_id(app, "ai-settings", "Settings…", true, Some("CmdOrCtrl+,"))?;
             application.insert(&settings, 1)?;
@@ -95,13 +99,40 @@ pub(crate) fn configure(app: &mut tauri::App<tauri::Wry>) -> tauri::Result<()> {
                 break;
             }
         }
+        for item in menu.items()? {
+            if let Some(submenu) = item.as_submenu()
+                && submenu.text()? == "Help"
+            {
+                for (id, label) in [
+                    ("show-onboarding", "Show Onboarding…"),
+                    ("getting-started", "Getting Started…"),
+                    ("sample-workspace", "Explore Sample Documents…"),
+                    ("keyboard-shortcuts", "Keyboard Shortcuts…"),
+                ] {
+                    submenu.append(&MenuItem::with_id(app, id, label, true, None::<&str>)?)?;
+                }
+                break;
+            }
+        }
         app.set_menu(menu)?;
     }
     Ok(())
 }
 
 pub(crate) fn handle_event(app: &tauri::AppHandle, event: tauri::menu::MenuEvent) {
-    if event.id() == "ai-settings" {
+    if event.id() == "about-agents-director" {
+        let _ = app.emit("open-about", ());
+    } else if [
+        "show-onboarding",
+        "getting-started",
+        "sample-workspace",
+        "keyboard-shortcuts",
+    ]
+    .iter()
+    .any(|id| event.id() == *id)
+    {
+        let _ = app.emit("onboarding-menu", event.id().as_ref());
+    } else if event.id() == "ai-settings" {
         let _ = app.emit("open-ai-settings", "providers");
     } else if event.id() == "open-file" {
         let _ = app.emit("open-live-file", ());

@@ -45,12 +45,18 @@ import {
   sourceOffset,
 } from "./referenceContent";
 import { insertionTargetAt, type InsertionTarget } from "./insertionTarget";
+import { sampleResources } from "../onboarding/Onboarding";
 import { ClippingsTray } from "./ClippingsTray";
 import type { Clipping, ReferenceDocument } from "./types";
 
 export type { Clipping, ReferenceDocument } from "./types";
 interface Props {
   entries: Entry[];
+  showSamples: boolean;
+  onHideSamples: () => void;
+  showDragHint: boolean;
+  onDragHintDismiss: () => void;
+  onSampleDrag: () => void;
   recents: string[];
   activeLibrary?: { id: number; content: string };
   reference?: ReferenceDocument;
@@ -72,6 +78,11 @@ interface Props {
 }
 export function ReferencePane({
   entries,
+  showSamples,
+  onHideSamples,
+  showDragHint,
+  onDragHintDismiss,
+  onSampleDrag,
   recents,
   activeLibrary,
   reference,
@@ -91,6 +102,14 @@ export function ReferencePane({
   clippings,
   setClippings,
 }: Props) {
+  useEffect(() => {
+    if (!showDragHint) return;
+    function dismiss(event: KeyboardEvent) {
+      if (event.key === "Escape") onDragHintDismiss();
+    }
+    window.addEventListener("keydown", dismiss);
+    return () => window.removeEventListener("keydown", dismiss);
+  }, [showDragHint, onDragHintDismiss]);
   const [category, setCategory] = useState<"home" | "skills" | "library">(
     "home",
   );
@@ -475,6 +494,7 @@ export function ReferencePane({
   function resourceHandle(
     title: string,
     read: () => Promise<ReferenceDocument>,
+    sampleSnippet = false,
   ) {
     return (
       <button
@@ -523,7 +543,10 @@ export function ReferencePane({
           if (!state) return;
           if (state.started) {
             dragTarget(event.clientX, event.clientY);
-            state.target?.insert();
+            if (state.target) {
+              state.target.insert();
+              if (sampleSnippet) onSampleDrag();
+            }
             state.target?.element.classList.remove("drag-over");
             onCancelInsert();
           }
@@ -747,6 +770,74 @@ export function ReferencePane({
                 </div>
               </>
             )}
+            {showSamples && category === "home" && (
+              <details className="reference-group" open>
+                <summary>
+                  <ChevronDown size={16} />
+                  <strong>Sample resources</strong>
+                  <button
+                    onClick={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      onHideSamples();
+                    }}
+                  >
+                    Hide
+                  </button>
+                </summary>
+                <div className="reference-list">
+                  {sampleResources
+                    .filter((item) =>
+                      item.title.toLowerCase().includes(query.toLowerCase()),
+                    )
+                    .map((item, index) => (
+                      <div
+                        className="reference-row sample-reference"
+                        key={item.title}
+                      >
+                        {resourceHandle(
+                          item.title,
+                          async () => ({
+                            title: item.title,
+                            content: item.content,
+                          }),
+                          item.kind === "snippet",
+                        )}
+                        {index === 0 && showDragHint && canInsert && (
+                          <div className="onboarding-drag-hint" role="note">
+                            <strong>Make it yours</strong>
+                            <p>
+                              Drag this content into your document and drop it
+                              onto a highlighted insertion point.
+                            </p>
+                            <button onClick={onDragHintDismiss}>Dismiss</button>
+                          </div>
+                        )}
+                        <span
+                          className={`resource-icon ${item.kind === "snippet" ? "snippet" : "skill"}`}
+                        >
+                          <CodeXml size={19} />
+                        </span>
+                        <button
+                          className="reference-row-open"
+                          onClick={() =>
+                            setReference({
+                              title: item.title,
+                              content: item.content,
+                            })
+                          }
+                        >
+                          <span>
+                            <strong>{item.title}</strong>
+                            <small>Sample {item.kind}</small>
+                          </span>
+                          <ArrowRight size={16} />
+                        </button>
+                      </div>
+                    ))}
+                </div>
+              </details>
+            )}
             <details className="reference-group" id="reference-library" open>
               <summary hidden={category === "library"}>
                 <ChevronDown size={16} />
@@ -788,7 +879,11 @@ export function ReferencePane({
                     const Icon = entry.kind === "snippet" ? CodeXml : Library;
                     return (
                       <div className="reference-row" key={entry.id}>
-                        {resourceHandle(entry.name, read)}
+                        {resourceHandle(
+                          entry.name,
+                          read,
+                          entry.kind === "snippet",
+                        )}
                         <span
                           className={`resource-icon ${entry.kind === "snippet" ? "snippet" : "blueprint"}`}
                         >

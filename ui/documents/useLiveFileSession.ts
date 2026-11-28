@@ -14,6 +14,7 @@ import { reconcileFile, type FileSession as Current } from "./reconciliation";
 
 export interface LiveFilesHandle {
   openFile: () => void;
+  clearRecents: () => void;
   newFile: () => void;
   activate: (path: string) => void;
   activateChecked: (path: string) => Promise<void>;
@@ -30,6 +31,7 @@ interface Options {
   onRecents: (paths: string[]) => void;
   onDirty: (path: string, dirty: boolean) => void;
   onSavedAs: (oldPath: string, path: string) => void;
+  onSaved: () => void;
 }
 
 export function useLiveFileSession({
@@ -40,6 +42,7 @@ export function useLiveFileSession({
   onRecents,
   onDirty,
   onSavedAs,
+  onSaved,
 }: Options) {
   const [recents, setRecents] = useState(() => paths(recentKey));
   const recentPaths = useRef(recents);
@@ -218,6 +221,11 @@ export function useLiveFileSession({
 
   useImperativeHandle(controllerRef, () => ({
     openFile: () => void pickRef.current(),
+    clearRecents: () => {
+      localStorage.removeItem(recentKey);
+      recentPaths.current = [];
+      setRecents([]);
+    },
     newFile: () => void loadRef.current(`untitled:${crypto.randomUUID()}`),
     activate: (path) => void loadRef.current(path),
     activateChecked: (path) => loadRef.current(path, true),
@@ -310,6 +318,7 @@ export function useLiveFileSession({
       const text = current.draft.text;
       setCurrent({ ...current, disk: text, draft: { base: text, text } });
       onDirty(current.path, false);
+      onSaved();
       localStorage.removeItem(draftKey(current.path));
       setError("");
     } catch (reason) {
@@ -408,6 +417,7 @@ export function useLiveFileSession({
       localStorage.setItem(recentKey, JSON.stringify(next));
       setRecents(next);
       onSavedAs(current.path, path);
+      onSaved();
       setSavingNew(false);
     },
     exportText,

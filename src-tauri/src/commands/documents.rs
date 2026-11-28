@@ -172,6 +172,17 @@ pub(crate) async fn save_template(
 }
 
 #[tauri::command]
+pub(crate) fn library_location(data: State<'_, AppData>) -> String {
+    let path = data.0.join("library");
+    if let Some(home) = std::env::var_os("HOME")
+        && let Ok(relative) = path.strip_prefix(home)
+    {
+        return format!("~/{}", relative.display());
+    }
+    path.display().to_string()
+}
+
+#[tauri::command]
 pub(crate) async fn open_library_folder(data: State<'_, AppData>) -> Result<(), String> {
     let path = data.0.join("library");
     tauri::async_runtime::spawn_blocking(move || {

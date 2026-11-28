@@ -29,6 +29,7 @@ interface Props {
   onRecents: (paths: string[]) => void;
   onDirty: (path: string, dirty: boolean) => void;
   onSavedAs: (oldPath: string, path: string) => void;
+  onSaved: () => void;
   referenceOpen: boolean;
   insertion?: string;
   onInsertionDone: () => void;
@@ -55,6 +56,7 @@ export function LiveFiles({
   onRecents,
   onDirty,
   onSavedAs,
+  onSaved,
   referenceOpen,
   insertion,
   onInsertionDone,
@@ -102,6 +104,7 @@ export function LiveFiles({
     onRecents,
     onDirty,
     onSavedAs,
+    onSaved,
   });
 
   return (
@@ -302,6 +305,7 @@ export function LiveFiles({
       {exporting && current && (
         <ExportDialog
           content={current.draft.text}
+          onExported={onSaved}
           onClose={() => setExporting(false)}
         />
       )}

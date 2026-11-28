@@ -1,3 +1,13 @@
+import { invoke } from "@tauri-apps/api/core";
+import {
+  Checklist,
+  Shortcuts,
+  Welcome,
+  sampleBlueprint,
+  type Task,
+} from "./onboarding/Onboarding";
+import { usePreferences, preferences } from "./settings/preferences";
+import { About } from "./settings/About";
 import { PathLabel } from "./shared/PathLabel";
 import { samePath } from "./shared/samePath";
 import { usePointerDrag } from "./shared/usePointerDrag";
@@ -65,6 +75,59 @@ import {
 
 export function App() {
   const startDrag = usePointerDrag();
+  const prefs = usePreferences();
+  const [onboarding, setOnboarding] = useState(() => {
+    try {
+      return JSON.parse(
+        localStorage.getItem("agents-director.onboarding.v1") || "{}",
+      ) as {
+        welcome?: boolean;
+        dismissed?: boolean;
+        completed?: Task[];
+        sampleId?: number;
+        dragHint?: boolean;
+        hideSamples?: boolean;
+      };
+    } catch {
+      return {};
+    }
+  });
+  const [welcome, setWelcome] = useState(false);
+  const [about, setAbout] = useState(false);
+  const [shortcuts, setShortcuts] = useState(false);
+  const completed = onboarding.completed || [];
+  function updateOnboarding(update: Partial<typeof onboarding>) {
+    setOnboarding((previous) => {
+      const next = { ...previous, ...update };
+      try {
+        localStorage.setItem(
+          "agents-director.onboarding.v1",
+          JSON.stringify(next),
+        );
+      } catch {
+        /* Continue for this session. */
+      }
+      return next;
+    });
+  }
+  function complete(task: Task) {
+    setOnboarding((previous) => {
+      if (previous.completed?.includes(task)) return previous;
+      const next = {
+        ...previous,
+        completed: [...(previous.completed || []), task],
+      };
+      try {
+        localStorage.setItem(
+          "agents-director.onboarding.v1",
+          JSON.stringify(next),
+        );
+      } catch {
+        /* Continue for this session. */
+      }
+      return next;
+    });
+  }
   const [entries, setEntries] = useState<Entry[]>([]);
   const [quickOpen, setQuickOpen] = useState(false);
   const reviewActive = useRef(false);
@@ -95,6 +158,7 @@ export function App() {
     return stored >= 180 && stored <= 360 ? stored : 220;
   });
   const [tabs, setTabs] = useState<Tab[]>([]);
+  const [workspaceReady, setWorkspaceReady] = useState(false);
   const [activeKey, setActiveKey] = useState<string>();
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
@@ -155,6 +219,7 @@ export function App() {
   }
 
   function display(document: Document) {
+    if (document.entry.kind !== "snippet") complete("blueprint");
     recordAccess(`library:${document.entry.id}`);
     liveFiles.current?.cancelLoad();
     const draft = readDraft(document);
@@ -538,11 +603,90 @@ export function App() {
 
   function load() {
     return perform(async () => {
+      if (desktop && !onboarding.welcome) {
+        try {
+          if (await invoke<boolean>("first_launch")) setWelcome(true);
+        } catch (reason) {
+          setError(`Could not check first launch: ${String(reason)}`);
+        }
+      }
       const items = await library.list();
       setEntries(items);
-      if (items[0]) display(await library.read(items[0].id));
+      let saved:
+        | {
+            tabs: Tab[];
+            activeKey?: string;
+            referenceOpen?: boolean;
+            aiOpen?: boolean;
+          }
+        | undefined;
+      if (preferences().restoreWorkspace) {
+        try {
+          const raw = JSON.parse(
+            localStorage.getItem("agents-director.workspace.v1") || "null",
+          );
+          if (raw && Array.isArray(raw.tabs)) {
+            const tabs = raw.tabs.filter(
+              (tab: Tab) =>
+                tab &&
+                typeof tab.key === "string" &&
+                typeof tab.title === "string" &&
+                ((tab.type === "library" &&
+                  Number.isInteger(tab.id) &&
+                  items.some((item) => item.id === tab.id)) ||
+                  (tab.type === "file" && typeof tab.path === "string") ||
+                  (tab.type === "remote" &&
+                    tab.source &&
+                    typeof tab.source === "object") ||
+                  (tab.type === "skill" && tab.skill && tab.document)),
+            );
+            saved = {
+              tabs,
+              activeKey:
+                typeof raw.activeKey === "string" ? raw.activeKey : undefined,
+              referenceOpen: raw.referenceOpen === true,
+              aiOpen: raw.aiOpen === true,
+            };
+          }
+        } catch {
+          /* Ignore invalid workspace state. */
+        }
+      }
+      if (saved) {
+        setTabs(saved.tabs);
+        setReferenceOpen(!!saved.referenceOpen);
+        setAiOpen(!!saved.aiOpen);
+        const active =
+          saved.tabs.find((tab) => tab.key === saved?.activeKey) ||
+          saved.tabs[0];
+        if (active) {
+          setActiveKey(active.key);
+          activateTab(active);
+        }
+      } else if (preferences().restoreWorkspace && items[0])
+        display(await library.read(items[0].id));
+      setWorkspaceReady(true);
     });
   }
+
+  useEffect(() => {
+    if (!workspaceReady || !prefs.restoreWorkspace) return;
+    try {
+      localStorage.setItem(
+        "agents-director.workspace.v1",
+        JSON.stringify({ tabs, activeKey, referenceOpen, aiOpen }),
+      );
+    } catch {
+      /* Draft recovery remains separate. */
+    }
+  }, [
+    workspaceReady,
+    prefs.restoreWorkspace,
+    tabs,
+    activeKey,
+    referenceOpen,
+    aiOpen,
+  ]);
 
   const loadRef = useRef(load);
   loadRef.current = load;
@@ -565,6 +709,70 @@ export function App() {
       stop?.();
     };
   }, []);
+  async function openSample() {
+    await perform(async () => {
+      const items = await library.list();
+      let sample = items.find((item) => item.id === onboarding.sampleId);
+      if (!sample) {
+        const created = await library.create(
+          "Sample: My first AGENTS.md",
+          sampleBlueprint,
+          "blueprint",
+        );
+        sample = created.entry;
+        updateOnboarding({
+          sampleId: sample.id,
+          hideSamples: false,
+          welcome: true,
+          dismissed: false,
+        });
+      } else
+        updateOnboarding({
+          welcome: true,
+          dismissed: false,
+          hideSamples: false,
+        });
+      setEntries(await library.list());
+      display(await library.read(sample.id));
+      setReference(undefined);
+      showReference();
+    });
+  }
+
+  useEffect(() => {
+    if (!desktop) return;
+    let disposed = false;
+    let stop: (() => void) | undefined;
+    void listen<string>("onboarding-menu", (event) => {
+      if (event.payload === "show-onboarding") setWelcome(true);
+      if (event.payload === "getting-started")
+        updateOnboarding({ welcome: true, dismissed: false });
+      if (event.payload === "sample-workspace") void openSample();
+      if (event.payload === "keyboard-shortcuts") setShortcuts(true);
+    }).then((unlisten) => {
+      if (disposed) unlisten();
+      else stop = unlisten;
+    });
+    return () => {
+      disposed = true;
+      stop?.();
+    };
+  });
+
+  useEffect(() => {
+    if (!desktop) return;
+    let disposed = false;
+    let stop: (() => void) | undefined;
+    void listen("open-about", () => setAbout(true)).then((unlisten) => {
+      if (disposed) unlisten();
+      else stop = unlisten;
+    });
+    return () => {
+      disposed = true;
+      stop?.();
+    };
+  }, []);
+
   const dirty = open && open.draft.text !== open.draft.base;
   const conflict = open && open.document.content !== open.draft.base;
 
@@ -590,6 +798,7 @@ export function App() {
     await perform(async () => {
       const { document, draft } = open;
       await library.save(document.entry.id, draft.base, draft.text);
+      complete("save");
       const saved = { base: draft.text, text: draft.text };
       setOpen({
         ...open,
@@ -796,7 +1005,9 @@ export function App() {
   return (
     <div
       className={macTitlebar ? "shell mac-overlay" : "shell"}
-      style={{ gridTemplateColumns: `48px ${sidebarWidth}px minmax(0, 1fr)` }}
+      style={{
+        gridTemplateColumns: `48px ${section === "discover" ? 0 : sidebarWidth}px minmax(0, 1fr)`,
+      }}
       aria-busy={busy}
       inert={busy}
     >
@@ -824,7 +1035,7 @@ export function App() {
           </button>
         ))}
       </div>
-      <aside>
+      <aside style={{ display: section === "discover" ? "none" : undefined }}>
         {section === "files" && (
           <div>
             <div className="section-title">
@@ -972,7 +1183,11 @@ export function App() {
                       onContextMenu={(event) => {
                         if (!desktop) return;
                         event.preventDefault();
-                        setMenu({ entry, x: event.clientX, y: event.clientY });
+                        setMenu({
+                          entry,
+                          x: event.clientX,
+                          y: event.clientY,
+                        });
                       }}
                       onDoubleClick={() => {
                         if (desktop) {
@@ -1032,11 +1247,6 @@ export function App() {
               )}
             </div>
           ))}
-        {section === "discover" && (
-          <div className="section-title">
-            <h2>Discover</h2>
-          </div>
-        )}
         <div
           className="sidebar-resize"
           role="separator"
@@ -1044,7 +1254,7 @@ export function App() {
           onPointerDown={resizeSidebar}
         />
       </aside>
-      <div className="workspace">
+      <div className="workspace" style={{ gridColumn: 3 }}>
         <TabBar
           tabs={tabs}
           activeKey={activeKey}
@@ -1395,6 +1605,7 @@ export function App() {
           {desktop && (
             <LiveFiles
               controllerRef={liveFiles}
+              onSaved={() => complete("save")}
               active={showFiles && section !== "discover"}
               onOpened={openFileTab}
               onSavedAs={(oldPath, path) => {
@@ -1495,6 +1706,21 @@ export function App() {
               />
               <ReferencePane
                 entries={entries}
+                showSamples={
+                  onboarding.sampleId !== undefined && !onboarding.hideSamples
+                }
+                onHideSamples={() => updateOnboarding({ hideSamples: true })}
+                showDragHint={
+                  prefs.contextualHints &&
+                  !onboarding.dragHint &&
+                  !completed.includes("drag") &&
+                  !!onboarding.sampleId
+                }
+                onDragHintDismiss={() => updateOnboarding({ dragHint: true })}
+                onSampleDrag={() => {
+                  complete("drag");
+                  updateOnboarding({ dragHint: true });
+                }}
                 recents={recents}
                 activeLibrary={
                   open
@@ -1503,7 +1729,10 @@ export function App() {
                 }
                 reference={reference}
                 scratchpad={scratchpad}
-                setScratchpad={setScratchpad}
+                setScratchpad={(content) => {
+                  setScratchpad(content);
+                  if (content.trim()) complete("scratchpad");
+                }}
                 destination={tabs.find((tab) => tab.key === activeKey)?.title}
                 settingsRevision={settingsRevision}
                 active={!aiOpen}
@@ -1511,6 +1740,7 @@ export function App() {
                 setClippings={setClippings}
                 setReference={(document) => {
                   setReference(document);
+                  if (document && !document.custom) complete("reference");
                   setAiMerge(undefined);
                   setAiSourceRewrite(undefined);
                 }}
@@ -1549,6 +1779,42 @@ export function App() {
           )}
         </div>
       </div>
+      {about && <About onClose={() => setAbout(false)} />}
+      {welcome && (
+        <Welcome
+          onAction={(action) => {
+            setWelcome(false);
+            updateOnboarding({ welcome: true, dismissed: action === "skip" });
+            if (action === "sample") void openSample();
+            if (action === "create") createUntitled("blueprint");
+            if (action === "open") liveFiles.current?.openFile();
+          }}
+        />
+      )}
+      {!welcome && onboarding.welcome && !onboarding.dismissed && (
+        <Checklist
+          completed={completed}
+          onClose={() => updateOnboarding({ dismissed: true })}
+          onTask={(task) => {
+            if (task === "blueprint") setSection("blueprint");
+            if (task === "reference" || task === "drag") {
+              setReference(undefined);
+              showReference();
+            }
+            if (task === "scratchpad") {
+              setReference({
+                title: "Scratchpad",
+                content: scratchpad,
+                custom: true,
+              });
+              showReference();
+            }
+            if (task === "quick-open") setQuickOpen(true);
+            if (task === "save" && open) void save();
+          }}
+        />
+      )}
+      {shortcuts && <Shortcuts onClose={() => setShortcuts(false)} />}
       {quickOpen && (
         <QuickOpen
           entries={entries}
@@ -1637,11 +1903,13 @@ export function App() {
                 throw new Error("File editor is unavailable.");
               await liveFiles.current.activateChecked(item.path);
             }
+            complete("quick-open");
           }}
         />
       )}
       {aiSettings && (
         <AISettings
+          clearRecents={() => liveFiles.current?.clearRecents()}
           initial={aiSettings}
           onClose={() => {
             setAiSettings(undefined);
@@ -1768,6 +2036,7 @@ export function App() {
       {exportContent !== undefined && (
         <ExportDialog
           content={exportContent}
+          onExported={() => complete("save")}
           onClose={() => setExportContent(undefined)}
         />
       )}

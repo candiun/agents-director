@@ -69,6 +69,7 @@ export const library = {
     invoke<Entry>("rename_template", { id, name }),
   save: (id: number, base: string, content: string) =>
     invoke<void>("save_template", { id, base, content }),
+  libraryLocation: () => invoke<string>("library_location"),
   openFolder: () => invoke<void>("open_library_folder"),
   readFile: (path: string) => invoke<string>("read_live_file", { path }),
   scanInstructions: (path: string) =>

@@ -12,11 +12,13 @@ import {
 import { Compartment, EditorState, Text } from "@codemirror/state";
 import {
   drawSelection,
+  highlightActiveLine,
   EditorView,
   keymap,
   lineNumbers,
 } from "@codemirror/view";
 import { useEffect, useImperativeHandle, useRef, type Ref } from "react";
+import { usePreferences } from "../settings/preferences";
 import { insertionPoints } from "./insertionPoints";
 
 export interface EditorHandle {
@@ -54,6 +56,8 @@ export function MarkdownEditor({
   insertion,
   onInsertionDone,
 }: Props) {
+  const prefs = usePreferences();
+  const appearance = useRef(new Compartment());
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<EditorView | null>(null);
   const initialText = useRef(initial);
@@ -123,12 +127,11 @@ export function MarkdownEditor({
         extensions: [
           EditorState.lineSeparator.of(separator),
           markdown(),
-          lineNumbers(),
+          appearance.current.of([]),
           drawSelection(),
           history(),
           keymap.of([...defaultKeymap, ...historyKeymap]),
           syntaxHighlighting(defaultHighlightStyle),
-          EditorView.lineWrapping,
           mode.current.of([
             EditorState.readOnly.of(readOnly),
             EditorView.editable.of(!readOnly),
@@ -164,6 +167,26 @@ export function MarkdownEditor({
     const view = editor.current;
     if (!view) return;
     view.dispatch({
+      effects: appearance.current.reconfigure([
+        ...(prefs.lineNumbers ? [lineNumbers()] : []),
+        ...(prefs.wordWrap ? [EditorView.lineWrapping] : []),
+        ...(prefs.activeLine ? [highlightActiveLine()] : []),
+      ]),
+    });
+  }, [
+    prefs.fontFamily,
+    prefs.fontSize,
+    prefs.lineHeight,
+    prefs.lineNumbers,
+    prefs.wordWrap,
+    prefs.activeLine,
+    readOnly,
+    label,
+  ]);
+  useEffect(() => {
+    const view = editor.current;
+    if (!view) return;
+    view.dispatch({
       effects: mode.current.reconfigure(
         insertion !== undefined
           ? insertionPoints(view, insertion, () => onInsertionDone?.())
@@ -176,5 +199,22 @@ export function MarkdownEditor({
     if (wasInserting.current && insertion === undefined) view.focus();
     wasInserting.current = insertion !== undefined;
   }, [insertion, readOnly, onInsertionDone]);
-  return <div className="editor" ref={host} />;
+  const family =
+    prefs.fontFamily === "menlo"
+      ? "Menlo, monospace"
+      : prefs.fontFamily === "monaco"
+        ? "Monaco, monospace"
+        : "ui-monospace, monospace";
+  return (
+    <div
+      className="editor"
+      data-preferences
+      ref={host}
+      style={{
+        fontFamily: family,
+        fontSize: prefs.fontSize,
+        lineHeight: prefs.lineHeight,
+      }}
+    />
+  );
 }

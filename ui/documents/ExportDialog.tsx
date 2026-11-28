@@ -7,9 +7,10 @@ interface Props {
   content: string;
   onClose: () => void;
   onSaved?: (path: string) => void;
+  onExported?: () => void;
 }
 
-export function ExportDialog({ content, onClose, onSaved }: Props) {
+export function ExportDialog({ content, onClose, onSaved, onExported }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const started = useRef(false);
   const onCloseRef = useRef(onClose);
@@ -62,7 +63,10 @@ export function ExportDialog({ content, onClose, onSaved }: Props) {
     try {
       await invoke("export_document", { path, expected: existing, content });
       if (onSaved) onSaved(path);
-      else onClose();
+      else {
+        onExported?.();
+        onClose();
+      }
     } catch (reason) {
       setError(
         `Export failed. Select the destination again to review its current contents. ${String(reason)}`,

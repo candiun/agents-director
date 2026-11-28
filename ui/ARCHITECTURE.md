@@ -13,3 +13,5 @@
 Place new document rules with the document session or pure reconciliation logic, reference extraction with composition, and provider-independent AI behavior with the AI workflow. Put Tauri commands behind typed platform functions rather than introducing direct invocation into presentation components. Keep feature data types independent of presentation components.
 
 The migration from internal window events is incremental. Preserve existing native menu, keyboard, and lifecycle behavior when replacing an event with a callback; do not introduce another global event channel for new React interactions.
+
+Feature styles live alongside their components. `main.tsx` imports the global stylesheet first and feature styles afterward in cascade order; preserve that order when moving rules. Use Tailwind utilities for component layout where existing global selectors do not override them, and keep CodeMirror and other specialized styles in feature CSS.

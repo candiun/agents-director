@@ -1,0 +1,139 @@
+.onboarding-welcome {
+  width: min(480px, 90vw);
+  text-align: center;
+}
+.onboarding-welcome h2 {
+  margin: 14px 0 8px;
+}
+.onboarding-welcome > p {
+  margin: 0 auto 20px;
+  max-width: 360px;
+}
+.onboarding-icon {
+  display: inline-flex;
+  padding: 12px;
+  border-radius: 12px;
+  color: #fff;
+  background: #537ca7;
+}
+.onboarding-concepts {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 18px;
+}
+.onboarding-concepts span {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 12px 6px;
+  border-radius: 8px;
+  background: var(--surface);
+}
+.onboarding-concepts svg {
+  color: #617da7;
+}
+.onboarding-concepts small {
+  line-height: 1.35;
+}
+.onboarding-actions {
+  display: grid;
+  gap: 7px;
+  text-align: left;
+}
+.onboarding-actions button {
+  text-align: left;
+  padding: 9px 12px;
+}
+.onboarding-actions small {
+  float: right;
+  opacity: 0.8;
+}
+.onboarding-skip {
+  margin-top: 12px;
+  border: 0;
+  background: transparent;
+}
+.onboarding-checklist {
+  position: fixed;
+  z-index: 20;
+  bottom: 16px;
+  right: 16px;
+  width: min(290px, calc(100vw - 32px));
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink);
+  box-shadow: 0 6px 24px #142b402b;
+}
+.onboarding-checklist header,
+.shortcuts-dialog header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.onboarding-checklist > small {
+  display: block;
+  opacity: 0.7;
+  margin: 8px 0;
+}
+.onboarding-progress {
+  height: 3px;
+  margin-top: 8px;
+  background: var(--line);
+  border-radius: 3px;
+}
+.onboarding-progress span {
+  display: block;
+  height: 100%;
+  background: #4c83bc;
+  border-radius: inherit;
+}
+.onboarding-task {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+}
+.onboarding-task > span {
+  display: grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  flex: none;
+  border: 1px solid #90a2b4;
+  border-radius: 4px;
+}
+.onboarding-task > span.done {
+  color: white;
+  background: #4c83bc;
+  border-color: #4c83bc;
+}
+.shortcuts-dialog h2 {
+  margin: 0;
+}
+.shortcuts-dialog section {
+  margin-top: 18px;
+}
+.shortcuts-dialog h3 {
+  font-size: 13px;
+  margin: 0 0 6px;
+}
+.shortcuts-dialog section div {
+  display: flex;
+  justify-content: space-between;
+  padding: 4px 0;
+}
+.shortcuts-dialog kbd {
+  padding: 2px 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font: inherit;
+}

@@ -1,0 +1,140 @@
+.general-settings h3,
+.editor-settings h3 {
+  margin: 0;
+  font-size: 16px;
+}
+.preferences-description {
+  color: var(--muted);
+  margin: 2px 0 16px;
+}
+.preference-section {
+  border-top: 1px solid var(--line);
+  padding: 14px 0;
+}
+.preference-section h4,
+.editor-preview h4 {
+  margin: 0 0 10px;
+  font-size: 13px;
+}
+.preference-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0;
+}
+.preference-row > span {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.preference-row small {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.preference-row input {
+  accent-color: #3979b5;
+  flex: none;
+}
+.appearance-options {
+  display: flex;
+  gap: 10px;
+}
+.appearance-option {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  min-width: 80px;
+  padding: 6px;
+}
+.appearance-option[aria-pressed="true"] {
+  outline: 2px solid #5688b7;
+  outline-offset: 0;
+}
+.appearance-preview {
+  display: grid;
+  grid-template-columns: 15px 1fr;
+  grid-template-rows: 8px 30px;
+  width: 72px;
+  border: 1px solid #b9cad7;
+  border-radius: 4px;
+  overflow: hidden;
+  background: #f8fafc;
+}
+.appearance-preview i:first-child {
+  grid-column: span 2;
+  background: #dbe5ed;
+}
+.appearance-preview i:nth-child(2) {
+  background: #e8eef2;
+}
+.appearance-option.dark .appearance-preview {
+  background: #20262d;
+}
+.appearance-option.dark .appearance-preview i:first-child {
+  background: #414f5b;
+}
+.appearance-option.dark .appearance-preview i:nth-child(2) {
+  background: #303b45;
+}
+.appearance-option.system .appearance-preview {
+  background: linear-gradient(90deg, #f8fafc 50%, #20262d 50%);
+}
+.editor-preferences-layout {
+  display: grid;
+  grid-template-columns: minmax(180px, 1fr) minmax(220px, 1.2fr);
+  gap: 20px;
+}
+.preference-control {
+  display: flex !important;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  margin: 8px 0;
+}
+.settings-content .preference-control select,
+.settings-content .preference-control input {
+  width: auto;
+  max-width: 145px;
+}
+.editor-preview {
+  min-width: 0;
+}
+.editor-preview .editor {
+  height: 310px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.editor-preview .cm-editor .cm-content {
+  padding-block: 10px;
+}
+.preference-row input[role="switch"] {
+  appearance: none;
+  position: relative;
+  width: 34px;
+  height: 20px;
+  margin: 0;
+  border: 1px solid #9cabb7;
+  border-radius: 12px;
+  background: #c2cbd2;
+  cursor: pointer;
+}
+.preference-row input[role="switch"]::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: white;
+}
+.preference-row input[role="switch"]:checked {
+  background: #3979b5;
+  border-color: #3979b5;
+}
+.preference-row input[role="switch"]:checked::before {
+  left: 16px;
+}
