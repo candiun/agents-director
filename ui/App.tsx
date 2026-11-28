@@ -1,35 +1,71 @@
+import { usePointerDrag } from "./shared/usePointerDrag";
+import { TabBar } from "./documents/TabBar";
+import type { ReviewActions } from "./ai/types";
+import { upsertTab, closeTabSelection, type Tab } from "./documents/tabs";
+import { useLibrarySession } from "./documents/useLibrarySession";
+import type { LibrarySession as OpenDocument } from "./documents/reconciliation";
 import { useEffect, useRef, useState } from "react";
-import { Blocks, BookOpen, CodeXml, Columns2, Copy, ExternalLink, FileText, FolderOpen, FolderSearch, GitBranch, Globe, Library, PanelRight, PanelRightOpen, PanelsTopLeft, Pencil, Plus, Sparkles, Trash2, Upload, X } from "lucide-react";
+import {
+  Blocks,
+  BookOpen,
+  CodeXml,
+  Columns2,
+  Copy,
+  ExternalLink,
+  FileText,
+  FolderOpen,
+  FolderSearch,
+  GitBranch,
+  Globe,
+  Library,
+  PanelRight,
+  PanelRightOpen,
+  PanelsTopLeft,
+  Pencil,
+  Plus,
+  Sparkles,
+  Trash2,
+  Upload,
+  X,
+} from "lucide-react";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { listen } from "@tauri-apps/api/event";
 import { ask, open as openDialog } from "@tauri-apps/plugin-dialog";
-import { CreateTemplate } from "./CreateTemplate";
-import { DocumentEditor } from "./DocumentEditor";
-import { DocumentToolbar, macTitlebar } from "./DocumentToolbar";
-import { RenameTemplate } from "./RenameTemplate";
-import { TemplateMenu } from "./TemplateMenu";
-import { ConflictDiff } from "./ConflictDiff";
-import { LiveFiles, discardLiveDraft } from "./LiveFiles";
-import { SourcePreview, type SourceDocument } from "./SourcePreview";
-import { SkillsBrowser, type Skill, type SkillDocument } from "./SkillsBrowser";
-import { ExportDialog } from "./ExportDialog";
-import { CreateChoice } from "./CreateChoice";
-import { ReferencePane, type Clipping, type ReferenceDocument } from "./ReferencePane";
-import { AISettings } from "./AISettings";
-import { desktop, library, readDraft, removeDraft, storeDraft, type Document, type Draft, type Entry, type Kind } from "./library";
-
-interface OpenDocument { document: Document; draft: Draft; generation: number }
-type Tab = (
-  | { key: string; title: string; type: "library"; id: number }
-  | { key: string; title: string; type: "file"; path: string }
-  | { key: string; title: string; type: "remote"; source: SourceDocument }
-  | { key: string; title: string; type: "skill"; skill: Skill; document: SkillDocument }
-) & { dirty?: boolean };
+import { CreateTemplate } from "./documents/CreateTemplate";
+import { DocumentEditor } from "./editor/DocumentEditor";
+import { DocumentToolbar, macTitlebar } from "./editor/DocumentToolbar";
+import { RenameTemplate } from "./documents/RenameTemplate";
+import { TemplateMenu } from "./shared/TemplateMenu";
+import { ConflictDiff } from "./documents/ConflictDiff";
+import { LiveFiles, type LiveFilesHandle } from "./documents/LiveFiles";
+import { SourcePreview } from "./discovery/SourcePreview";
+import { SkillsBrowser } from "./discovery/SkillsBrowser";
+import { ExportDialog } from "./documents/ExportDialog";
+import { CreateChoice } from "./documents/CreateChoice";
+import {
+  ReferencePane,
+  type Clipping,
+  type ReferenceDocument,
+} from "./composition/ReferencePane";
+import { AISettings } from "./ai/AISettings";
+import {
+  desktop,
+  library,
+  readDraft,
+  removeDraft,
+  storeDraft,
+  type Document,
+  type Entry,
+  type Kind,
+} from "./library";
 
 export function App() {
+  const startDrag = usePointerDrag();
   const [entries, setEntries] = useState<Entry[]>([]);
   const [showFiles, setShowFiles] = useState(false);
-  const [section, setSection] = useState<"files" | "blueprint" | "snippet" | "discover">("blueprint");
+  const [section, setSection] = useState<
+    "files" | "blueprint" | "snippet" | "discover"
+  >("blueprint");
   const [recents, setRecents] = useState<string[]>([]);
   const [scanResults, setScanResults] = useState<string[]>();
   const [scanError, setScanError] = useState("");
@@ -39,9 +75,9 @@ export function App() {
   });
   const [tabs, setTabs] = useState<Tab[]>([]);
   const [activeKey, setActiveKey] = useState<string>();
-  const [open, setOpen] = useState<OpenDocument>();
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
+  const { open, setOpen } = useLibrarySession(setError);
   const [creating, setCreating] = useState<{ kind: Kind; copy: boolean }>();
   const [showCreateChoice, setShowCreateChoice] = useState(false);
   const [editingTitle, setEditingTitle] = useState<number>();
@@ -55,34 +91,58 @@ export function App() {
   const [referenceOpen, setReferenceOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
   const [aiSettings, setAiSettings] = useState<"providers" | "prompts">();
+  const [settingsRevision, setSettingsRevision] = useState(0);
   const [reference, setReference] = useState<ReferenceDocument>();
   const [clippings, setClippings] = useState<Clipping[]>([]);
-  const [aiMerge, setAiMerge] = useState<(ReferenceDocument & { selected: boolean })>();
+  const [aiMerge, setAiMerge] = useState<
+    ReferenceDocument & { selected: boolean }
+  >();
   const [aiSourceRewrite, setAiSourceRewrite] = useState<ReferenceDocument>();
   const [referenceWidth, setReferenceWidth] = useState(380);
   const [insertion, setInsertion] = useState<string>();
+  const liveFiles = useRef<LiveFilesHandle>(null);
   const selection = useRef(0);
   const closingTabs = useRef(new Set<string>());
   const deletingItems = useRef(new Set<number>());
   const discardingConflict = useRef(false);
   const [menu, setMenu] = useState<{ entry: Entry; x: number; y: number }>();
-  const [remoteMenu, setRemoteMenu] = useState<{ tab: Extract<Tab, { type: "remote" | "skill" }>; x: number; y: number }>();
+  const [remoteMenu, setRemoteMenu] = useState<{
+    tab: Extract<Tab, { type: "remote" | "skill" }>;
+    x: number;
+    y: number;
+  }>();
 
   function display(document: Document) {
-    window.dispatchEvent(new Event("cancel-live-file-load"));
+    liveFiles.current?.cancelLoad();
     const draft = readDraft(document);
-    setOpen(previous => ({ document, draft, generation: (previous?.generation ?? 0) + 1 }));
+    setOpen((previous) => ({
+      document,
+      draft,
+      generation: (previous?.generation ?? 0) + 1,
+    }));
     setShowFiles(false);
     setSection(document.entry.kind === "snippet" ? "snippet" : "blueprint");
-    const tab: Tab = { key: `library:${document.entry.id}`, title: document.entry.name, type: "library", id: document.entry.id, dirty: draft.base !== draft.text };
-    setTabs(previous => previous.some(item => item.key === tab.key) ? previous.map(item => item.key === tab.key ? tab : item) : [...previous, tab]);
+    const tab: Tab = {
+      key: `library:${document.entry.id}`,
+      title: document.entry.name,
+      type: "library",
+      id: document.entry.id,
+      dirty: draft.base !== draft.text,
+    };
+    setTabs((previous) => upsertTab(previous, tab));
     setActiveKey(tab.key);
   }
 
   function openFileTab(path: string, dirty: boolean) {
     selection.current++;
-    const tab: Tab = { key: `file:${path}`, title: path.split(/[\\/]/).pop() || path, type: "file", path, dirty };
-    setTabs(previous => previous.some(item => item.key === tab.key) ? previous.map(item => item.key === tab.key ? tab : item) : [...previous, tab]);
+    const tab: Tab = {
+      key: `file:${path}`,
+      title: path.split(/[\\/]/).pop() || path,
+      type: "file",
+      path,
+      dirty,
+    };
+    setTabs((previous) => upsertTab(previous, tab));
     setActiveKey(tab.key);
     setShowFiles(true);
     setSection("files");
@@ -92,10 +152,10 @@ export function App() {
     setRendered(false);
     if (tab.type === "file") {
       selection.current++;
-      window.dispatchEvent(new CustomEvent("activate-live-file", { detail: tab.path }));
+      liveFiles.current?.activate(tab.path);
     } else if (tab.type === "skill" || tab.type === "remote") {
       selection.current++;
-      window.dispatchEvent(new Event("cancel-live-file-load"));
+      liveFiles.current?.cancelLoad();
       setActiveKey(tab.key);
       setShowFiles(false);
       setSection("files");
@@ -103,12 +163,17 @@ export function App() {
       selection.current++;
       setShowFiles(false);
       setActiveKey(tab.key);
-      setSection(open.document.entry.kind === "snippet" ? "snippet" : "blueprint");
+      setSection(
+        open.document.entry.kind === "snippet" ? "snippet" : "blueprint",
+      );
     } else {
       const request = ++selection.current;
-      void library.read(tab.id).then(document => {
-        if (selection.current === request) display(document);
-      }).catch(reason => setError(String(reason)));
+      void library
+        .read(tab.id)
+        .then((document) => {
+          if (selection.current === request) display(document);
+        })
+        .catch((reason) => setError(String(reason)));
     }
   }
 
@@ -118,115 +183,228 @@ export function App() {
     try {
       if (tab.dirty) {
         const discard = desktop
-          ? await ask(`Discard unsaved changes to "${tab.title}"?`, { title: "Unsaved changes", kind: "warning", okLabel: "Discard Changes", cancelLabel: "Cancel" })
+          ? await ask(`Discard unsaved changes to "${tab.title}"?`, {
+              title: "Unsaved changes",
+              kind: "warning",
+              okLabel: "Discard Changes",
+              cancelLabel: "Cancel",
+            })
           : window.confirm(`Discard unsaved changes to "${tab.title}"?`);
         if (!discard) return;
-        if (tab.type === "file") discardLiveDraft(tab.path);
+        if (tab.type === "file") liveFiles.current?.discardDraft(tab.path);
         if (tab.type === "library") {
           removeDraft(tab.id);
-          setOpen(previous => previous?.document.entry.id === tab.id ? undefined : previous);
+          setOpen((previous) =>
+            previous?.document.entry.id === tab.id ? undefined : previous,
+          );
         }
       }
     } catch (reason) {
-      setError(`Cannot discard the draft. The tab remains open. ${String(reason)}`);
+      setError(
+        `Cannot discard the draft. The tab remains open. ${String(reason)}`,
+      );
       return;
     } finally {
       closingTabs.current.delete(tab.key);
     }
-    if (tab.type === "file" && activeKey === tab.key) window.dispatchEvent(new Event("cancel-live-file-load"));
-    const remaining = tabs.filter(item => item.key !== tab.key);
+    if (tab.type === "file" && activeKey === tab.key)
+      liveFiles.current?.cancelLoad();
+    const { remaining, next } = closeTabSelection(tabs, tab.key);
     setTabs(remaining);
     if (activeKey !== tab.key) return;
-    const index = tabs.findIndex(item => item.key === tab.key);
-    const next = remaining[Math.min(index, remaining.length - 1)];
     if (next) activateTab(next);
-    else { setActiveKey(undefined); setShowFiles(false); setOpen(undefined); }
+    else {
+      setActiveKey(undefined);
+      setShowFiles(false);
+      setOpen(undefined);
+    }
   }
 
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
-      if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && event.code === "BracketRight") {
-        event.preventDefault(); window.dispatchEvent(new Event("toggle-reference")); return;
+      if (
+        event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.code === "BracketRight"
+      ) {
+        event.preventDefault();
+        toggleReference();
+        return;
       }
-      if ((event.metaKey || event.ctrlKey) && event.altKey && !event.shiftKey && /^[1-4]$/.test(event.code.replace("Digit", ""))) {
-        const destination = (["files", "blueprint", "snippet", "discover"] as const)[Number(event.code.slice(-1)) - 1];
-        if (destination) { event.preventDefault(); setSection(destination); if (destination === "discover") setShowSkills(true); } return;
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        event.altKey &&
+        !event.shiftKey &&
+        /^[1-4]$/.test(event.code.replace("Digit", ""))
+      ) {
+        const destination = (
+          ["files", "blueprint", "snippet", "discover"] as const
+        )[Number(event.code.slice(-1)) - 1];
+        if (destination) {
+          event.preventDefault();
+          setSection(destination);
+          if (destination === "discover") setShowSkills(true);
+        }
+        return;
       }
-      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey)
+        return;
       if (event.key.toLowerCase() === "n") {
         event.preventDefault();
         setShowCreateChoice(true);
         return;
       }
       if (event.key === "w") {
-        const tab = tabs.find(item => item.key === activeKey);
-        if (tab) { event.preventDefault(); closeTab(tab); }
+        const tab = tabs.find((item) => item.key === activeKey);
+        if (tab) {
+          event.preventDefault();
+          closeTab(tab);
+        }
         return;
       }
       if (/^[1-9]$/.test(event.key)) {
-        const index = event.key === "9" ? tabs.length - 1 : Number(event.key) - 1;
+        const index =
+          event.key === "9" ? tabs.length - 1 : Number(event.key) - 1;
         const tab = tabs[index];
-        if (tab) { event.preventDefault(); activateTab(tab); }
+        if (tab) {
+          event.preventDefault();
+          activateTab(tab);
+        }
       }
     }
     window.addEventListener("keydown", shortcut);
     return () => window.removeEventListener("keydown", shortcut);
   });
 
-  useEffect(() => { setRendered(false); }, [activeKey]);
-  useEffect(() => { setInsertion(undefined); setAiMerge(undefined); setAiSourceRewrite(undefined); }, [activeKey]);
   useEffect(() => {
-    function toggle() { setReferenceOpen(previous => !previous); setInsertion(undefined); }
-    window.addEventListener("toggle-reference", toggle);
-    return () => window.removeEventListener("toggle-reference", toggle);
-  }, []);
+    setRendered(false);
+  }, [activeKey]);
   useEffect(() => {
-    function toggle() { setAiOpen(previous => !previous); setInsertion(undefined); }
-    function settings(event: Event) { setAiSettings((event as CustomEvent<"providers" | "prompts">).detail ?? "providers"); }
-    function merge(event: Event) { setAiSourceRewrite(undefined); setAiMerge((event as CustomEvent<ReferenceDocument & { selected: boolean }>).detail); setAiOpen(true); }
-    function rewriteSource(event: Event) { setAiMerge(undefined); setAiSourceRewrite((event as CustomEvent<ReferenceDocument>).detail); setAiOpen(true); }
-    function insertAi(event: Event) { setAiOpen(false); setReferenceOpen(true); setRendered(false); setInsertion((event as CustomEvent<string>).detail); }
-    function snippetCreated() { void library.list().then(setEntries).catch(reason => setError(String(reason))); }
-    function collectAi(event: Event) { const clip = (event as CustomEvent<Clipping>).detail; setClippings(previous => [...previous, clip]); }
-    function shortcut(event: KeyboardEvent) { if ((event.metaKey || event.ctrlKey) && event.key === ",") { event.preventDefault(); setAiSettings("providers"); } }
-    window.addEventListener("toggle-ai", toggle); window.addEventListener("request-ai-settings", settings); window.addEventListener("request-ai-merge", merge); window.addEventListener("request-ai-rewrite-source", rewriteSource); window.addEventListener("ai-insert-content", insertAi); window.addEventListener("ai-snippet-created", snippetCreated); window.addEventListener("ai-collect", collectAi); window.addEventListener("keydown", shortcut);
-    let disposed = false; let unlisten: (() => void) | undefined;
-    if (desktop) void listen<"providers" | "prompts">("open-ai-settings", event => setAiSettings(event.payload)).then(stop => { if (disposed) stop(); else unlisten = stop; });
-    return () => { disposed = true; unlisten?.(); window.removeEventListener("toggle-ai", toggle); window.removeEventListener("request-ai-settings", settings); window.removeEventListener("request-ai-merge", merge); window.removeEventListener("request-ai-rewrite-source", rewriteSource); window.removeEventListener("ai-insert-content", insertAi); window.removeEventListener("ai-snippet-created", snippetCreated); window.removeEventListener("ai-collect", collectAi); window.removeEventListener("keydown", shortcut); };
-  }, []);
-
-  function openLibraryReference(entry: Entry) {
-    void library.read(entry.id).then(document => {
-      const content = open?.document.entry.id === entry.id ? open.draft.text : readDraft(document).text;
-      setReference({ title: entry.name, content, path: document.source?.path || document.path, url: document.source?.url, revision: document.source?.revision });
-      setReferenceOpen(true);
-    }).catch(reason => setError(String(reason)));
+    setInsertion(undefined);
+    setAiMerge(undefined);
+    setAiSourceRewrite(undefined);
+  }, [activeKey]);
+  function toggleReference() {
+    setReferenceOpen((previous) => !previous);
+    setInsertion(undefined);
   }
 
-  function openFileReference(path: string, content?: string) {
-    void (content === undefined ? library.readFile(path) : Promise.resolve(content)).then(text => {
-      setReference({ title: path.split(/[\\/]/).pop() || path, content: text, path });
-      setReferenceOpen(true);
-    }).catch(reason => setError(String(reason)));
-  }
-
-  function resizeReference(event: React.PointerEvent) {
-    event.preventDefault();
-    const start = event.clientX, width = referenceWidth;
-    function move(pointer: PointerEvent) { setReferenceWidth(Math.max(260, Math.min(700, width + start - pointer.clientX))); }
-    function end() { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", end); }
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", end, { once: true });
+  function toggleAI() {
+    setAiOpen((previous) => !previous);
+    setInsertion(undefined);
   }
 
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
-      if (desktop && !navigator.platform.toLowerCase().includes("mac") && event.ctrlKey && event.shiftKey && event.key.toLowerCase() === "l") {
+      if ((event.metaKey || event.ctrlKey) && event.key === ",") {
         event.preventDefault();
-        void library.openFolder().catch(reason => setError(String(reason)));
+        setAiSettings("providers");
+      }
+    }
+    window.addEventListener("keydown", shortcut);
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    if (desktop)
+      void listen<"providers" | "prompts">("open-ai-settings", (event) =>
+        setAiSettings(event.payload),
+      ).then((stop) => {
+        if (disposed) stop();
+        else unlisten = stop;
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+      window.removeEventListener("keydown", shortcut);
+    };
+  }, []);
+
+  const reviewActions: ReviewActions = {
+    insert(content) {
+      setAiOpen(false);
+      setReferenceOpen(true);
+      setRendered(false);
+      setInsertion(content);
+    },
+    collect(clipping) {
+      setClippings((previous) => [...previous, clipping]);
+    },
+    snippetCreated() {
+      void library
+        .list()
+        .then(setEntries)
+        .catch((reason) => setError(String(reason)));
+    },
+  };
+
+  function openLibraryReference(entry: Entry) {
+    void library
+      .read(entry.id)
+      .then((document) => {
+        const content =
+          open?.document.entry.id === entry.id
+            ? open.draft.text
+            : readDraft(document).text;
+        setReference({
+          title: entry.name,
+          content,
+          path: document.source?.path || document.path,
+          url: document.source?.url,
+          revision: document.source?.revision,
+        });
+        setReferenceOpen(true);
+      })
+      .catch((reason) => setError(String(reason)));
+  }
+
+  function openFileReference(path: string, content?: string) {
+    void (
+      content === undefined ? library.readFile(path) : Promise.resolve(content)
+    )
+      .then((text) => {
+        setReference({
+          title: path.split(/[\\/]/).pop() || path,
+          content: text,
+          path,
+        });
+        setReferenceOpen(true);
+      })
+      .catch((reason) => setError(String(reason)));
+  }
+
+  function resizeReference(event: React.PointerEvent) {
+    event.preventDefault();
+    const start = event.clientX,
+      width = referenceWidth;
+    function move(pointer: PointerEvent) {
+      setReferenceWidth(
+        Math.max(260, Math.min(700, width + start - pointer.clientX)),
+      );
+    }
+    startDrag(move);
+  }
+
+  useEffect(() => {
+    function shortcut(event: KeyboardEvent) {
+      if (
+        desktop &&
+        !navigator.platform.toLowerCase().includes("mac") &&
+        event.ctrlKey &&
+        event.shiftKey &&
+        event.key.toLowerCase() === "l"
+      ) {
+        event.preventDefault();
+        void library.openFolder().catch((reason) => setError(String(reason)));
         return;
       }
-      if (event.shiftKey && event.altKey && !event.metaKey && !event.ctrlKey && event.key.toLowerCase() === "o") {
+      if (
+        event.shiftKey &&
+        event.altKey &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        event.key.toLowerCase() === "o"
+      ) {
         event.preventDefault();
         setShowSources(true);
       }
@@ -238,9 +416,13 @@ export function App() {
   async function perform(action: () => Promise<void>) {
     setBusy(true);
     setError("");
-    try { await action(); }
-    catch (reason) { setError(String(reason)); }
-    finally { setBusy(false); }
+    try {
+      await action();
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(false);
+    }
   }
 
   function load() {
@@ -251,15 +433,26 @@ export function App() {
     });
   }
 
-  useEffect(() => { void load(); }, []);
+  const loadRef = useRef(load);
+  loadRef.current = load;
+
+  useEffect(() => {
+    void loadRef.current();
+  }, []);
   useEffect(() => {
     if (!desktop) return;
     let disposed = false;
     let stop: (() => void) | undefined;
-    void listen("open-remote-file", () => setShowSources(true)).then(unlisten => {
-      if (disposed) unlisten(); else stop = unlisten;
-    }).catch(reason => setError(String(reason)));
-    return () => { disposed = true; stop?.(); };
+    void listen("open-remote-file", () => setShowSources(true))
+      .then((unlisten) => {
+        if (disposed) unlisten();
+        else stop = unlisten;
+      })
+      .catch((reason) => setError(String(reason)));
+    return () => {
+      disposed = true;
+      stop?.();
+    };
   }, []);
   const dirty = open && open.draft.text !== open.draft.base;
   const conflict = open && open.document.content !== open.draft.base;
@@ -281,58 +474,36 @@ export function App() {
     });
   }
 
-  useEffect(() => {
-    if (!desktop || !open) return;
-    const id = open.document.entry.id;
-    let active = true;
-    let checking = false;
-    async function checkDisk() {
-      if (checking || document.visibilityState !== "visible") return;
-      checking = true;
-      try {
-        const latest = await library.read(id);
-        if (!active) return;
-        setOpen(previous => {
-          if (!previous || previous.document.entry.id !== id ||
-              previous.document.content === latest.content) return previous;
-          const changed = previous.draft.text !== previous.draft.base;
-          if (changed) return { ...previous, document: latest };
-          return {
-            document: latest,
-            draft: { base: latest.content, text: latest.content },
-            generation: previous.generation + 1,
-          };
-        });
-      } catch (reason) {
-        if (active) setError(`Cannot read the item on disk. Your draft is preserved. ${String(reason)}`);
-      } finally {
-        checking = false;
-      }
-    }
-    const timer = window.setInterval(() => void checkDisk(), 3000);
-    window.addEventListener("focus", checkDisk);
-    return () => {
-      active = false;
-      window.clearInterval(timer);
-      window.removeEventListener("focus", checkDisk);
-    };
-  }, [open?.document.entry.id, open?.document.content]);
-
   async function save() {
     if (!open || !dirty || conflict || busy || !desktop) return;
     await perform(async () => {
       const { document, draft } = open;
       await library.save(document.entry.id, draft.base, draft.text);
       const saved = { base: draft.text, text: draft.text };
-      setOpen({ ...open, document: { ...document, content: draft.text }, draft: saved });
-      setTabs(previous => previous.map(tab => tab.key === `library:${document.entry.id}` ? { ...tab, dirty: false } : tab));
+      setOpen({
+        ...open,
+        document: { ...document, content: draft.text },
+        draft: saved,
+      });
+      setTabs((previous) =>
+        previous.map((tab) =>
+          tab.key === `library:${document.entry.id}`
+            ? { ...tab, dirty: false }
+            : tab,
+        ),
+      );
       storeDraft(document.entry.id, saved);
     });
   }
 
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
-      if (activeKey?.startsWith("library:") && !showFiles && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+      if (
+        activeKey?.startsWith("library:") &&
+        !showFiles &&
+        (event.metaKey || event.ctrlKey) &&
+        event.key.toLowerCase() === "s"
+      ) {
         event.preventDefault();
         void save();
       }
@@ -345,13 +516,27 @@ export function App() {
     if (!open) return;
     const draft = { base: open.draft.base, text };
     setOpen({ ...open, draft });
-    setTabs(previous => previous.map(tab => tab.key === `library:${open.document.entry.id}` ? { ...tab, dirty: draft.base !== text } : tab));
-    try { storeDraft(open.document.entry.id, draft); }
-    catch (reason) { setError(`Draft recovery unavailable. Save before closing. ${String(reason)}`); }
+    setTabs((previous) =>
+      previous.map((tab) =>
+        tab.key === `library:${open.document.entry.id}`
+          ? { ...tab, dirty: draft.base !== text }
+          : tab,
+      ),
+    );
+    try {
+      storeDraft(open.document.entry.id, draft);
+    } catch (reason) {
+      setError(
+        `Draft recovery unavailable. Save before closing. ${String(reason)}`,
+      );
+    }
   }
 
   function refresh() {
-    if (open) void perform(async () => display(await library.read(open.document.entry.id)));
+    if (open)
+      void perform(async () =>
+        display(await library.read(open.document.entry.id)),
+      );
     else void load();
   }
 
@@ -359,11 +544,31 @@ export function App() {
     if (discardingConflict.current) return;
     discardingConflict.current = true;
     try {
-      if (!await ask("Discard the unsaved draft and use the current file on disk?", { title: "Discard draft", kind: "warning", okLabel: "Discard Draft", cancelLabel: "Cancel" })) return;
+      if (
+        !(await ask(
+          "Discard the unsaved draft and use the current file on disk?",
+          {
+            title: "Discard draft",
+            kind: "warning",
+            okLabel: "Discard Draft",
+            cancelLabel: "Cancel",
+          },
+        ))
+      )
+        return;
       await perform(async () => {
         const latest = await library.read(document.document.entry.id);
-        storeDraft(latest.entry.id, { base: latest.content, text: latest.content });
-        setTabs(previous => previous.map(tab => tab.key === `library:${latest.entry.id}` ? { ...tab, dirty: false } : tab));
+        storeDraft(latest.entry.id, {
+          base: latest.content,
+          text: latest.content,
+        });
+        setTabs((previous) =>
+          previous.map((tab) =>
+            tab.key === `library:${latest.entry.id}`
+              ? { ...tab, dirty: false }
+              : tab,
+          ),
+        );
         display(latest);
       });
     } catch (reason) {
@@ -375,9 +580,20 @@ export function App() {
 
   function fork(entry: Entry) {
     void perform(async () => {
-      const document = open?.document.entry.id === entry.id ? open.document : await library.read(entry.id);
-      const content = open?.document.entry.id === entry.id ? open.draft.text : readDraft(document).text;
-      const created = await library.create(`${entry.name} copy`, content, entry.kind === "template" ? "blueprint" : entry.kind, document.source || undefined);
+      const document =
+        open?.document.entry.id === entry.id
+          ? open.document
+          : await library.read(entry.id);
+      const content =
+        open?.document.entry.id === entry.id
+          ? open.draft.text
+          : readDraft(document).text;
+      const created = await library.create(
+        `${entry.name} copy`,
+        content,
+        entry.kind === "template" ? "blueprint" : entry.kind,
+        document.source || undefined,
+      );
       setEntries(await library.list());
       display(created);
     });
@@ -387,27 +603,40 @@ export function App() {
     if (deletingItems.current.has(entry.id)) return;
     deletingItems.current.add(entry.id);
     try {
-      const confirmed = await ask(`Delete "${entry.name}" and its saved content and draft?`, {
-        title: "Delete document", kind: "warning", okLabel: "Delete", cancelLabel: "Cancel",
-      });
+      const confirmed = await ask(
+        `Delete "${entry.name}" and its saved content and draft?`,
+        {
+          title: "Delete document",
+          kind: "warning",
+          okLabel: "Delete",
+          cancelLabel: "Cancel",
+        },
+      );
       if (!confirmed) return;
       selection.current++;
       await perform(async () => {
-      await library.delete(entry.id);
-      removeDraft(entry.id);
-      const remaining = await library.list();
-      setEntries(remaining);
-      setTabs(previous => previous.filter(tab => tab.key !== `library:${entry.id}`));
-      if (activeKey === `library:${entry.id}`) {
-        setOpen(undefined);
-        if (remaining[0]) display(await library.read(remaining[0].id));
-        else { setActiveKey(undefined); setShowFiles(false); }
-      } else if (open?.document.entry.id === entry.id) {
-        setOpen(undefined);
-      }
+        await library.delete(entry.id);
+        removeDraft(entry.id);
+        const remaining = await library.list();
+        setEntries(remaining);
+        setTabs((previous) =>
+          previous.filter((tab) => tab.key !== `library:${entry.id}`),
+        );
+        if (activeKey === `library:${entry.id}`) {
+          setOpen(undefined);
+          if (remaining[0]) display(await library.read(remaining[0].id));
+          else {
+            setActiveKey(undefined);
+            setShowFiles(false);
+          }
+        } else if (open?.document.entry.id === entry.id) {
+          setOpen(undefined);
+        }
       });
     } catch (reason) {
-      setError(`Cannot confirm deletion. The document was not deleted. ${String(reason)}`);
+      setError(
+        `Cannot confirm deletion. The document was not deleted. ${String(reason)}`,
+      );
     } finally {
       deletingItems.current.delete(entry.id);
     }
@@ -415,7 +644,10 @@ export function App() {
 
   function copyPath(entry: Entry) {
     void perform(async () => {
-      const path = open?.document.entry.id === entry.id ? open.document.path : (await library.read(entry.id)).path;
+      const path =
+        open?.document.entry.id === entry.id
+          ? open.document.path
+          : (await library.read(entry.id)).path;
       await writeText(path);
     });
   }
@@ -425,16 +657,19 @@ export function App() {
     const startX = event.clientX;
     let next = sidebarWidth;
     function move(pointer: PointerEvent) {
-      next = Math.max(180, Math.min(360, sidebarWidth + pointer.clientX - startX));
+      next = Math.max(
+        180,
+        Math.min(360, sidebarWidth + pointer.clientX - startX),
+      );
       setSidebarWidth(next);
     }
-    function end() {
-      window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", end);
-      try { localStorage.setItem("sidebar.width", String(next)); } catch { /* Keep the current session usable. */ }
-    }
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", end, { once: true });
+    startDrag(move, () => {
+      try {
+        localStorage.setItem("sidebar.width", String(next));
+      } catch {
+        /* Keep the current session usable. */
+      }
+    });
   }
 
   async function scanDirectory() {
@@ -442,240 +677,984 @@ export function App() {
       setScanError("");
       const path = await openDialog({ directory: true, multiple: false });
       if (path) setScanResults(await library.scanInstructions(path));
-    } catch (reason) { setScanError(`Directory scan failed: ${String(reason)}`); }
+    } catch (reason) {
+      setScanError(`Directory scan failed: ${String(reason)}`);
+    }
   }
 
-  return <div className={macTitlebar ? "shell mac-overlay" : "shell"} style={{ gridTemplateColumns: `48px ${sidebarWidth}px minmax(0, 1fr)` }} aria-busy={busy} inert={busy}>
-    {macTitlebar && <div id="native-toolbar" data-tauri-drag-region />}
-    <div className="rail" aria-label="Navigation">
-      {([
-        ["files", FileText, "Files"],
-        ["blueprint", Library, "Blueprints"],
-        ["snippet", Blocks, "Snippets"],
-        ["discover", Globe, "Discover"],
-      ] as const).map(([id, Icon, label], index) =>
-        <button key={id} className={section === id ? "selected" : ""} aria-label={`${label} (⌥⌘${index + 1})`} title={`${label} (⌥⌘${index + 1})`}
-          onClick={() => { setSection(id); if (id === "discover") setShowSkills(true); }}>
-          <Icon size={19} aria-hidden="true" />
-        </button>)}
-    </div>
-    <aside>
-      {section === "files" && <div>
-        <div className="section-title"><h2>Files</h2><span>
-          <button className="icon-action" aria-label="Open file (⌘O)" title="Open file (⌘O)" onClick={() => window.dispatchEvent(new Event("request-open-live-file"))}><FolderOpen size={16} /></button>
-          <button className="icon-action" aria-label="Scan directory" title="Scan directory for instructions" onClick={() => void scanDirectory()}><FolderSearch size={16} /></button>
-          <button className="icon-action" aria-label="Open remote document (⇧⌥O)" title="Open remote document (⇧⌥O)" onClick={() => setShowSources(true)}><Globe size={16} /></button>
-        </span></div>
-        {scanError && <p role="alert">{scanError}</p>}
-        {scanResults && <><div className="scan-heading">Scanned files <button className="icon-action" title="Clear scan results" aria-label="Clear scan results" onClick={() => setScanResults(undefined)}><X size={14} /></button></div><nav aria-label="Scanned files">{scanResults.map(path => <button key={path} title={path} onClick={() => window.dispatchEvent(new CustomEvent("activate-live-file", { detail: path }))}>{path.split(/[\\/]/).pop()}<small>{path}</small></button>)}{!scanResults.length && <p>No instruction files found.</p>}</nav></>}
-        <nav aria-label="Recent files">{recents.map(path => <button key={path} title={path}
-          onContextMenu={event => { event.preventDefault(); window.dispatchEvent(new CustomEvent("live-file-context-menu", { detail: { path, x: event.clientX, y: event.clientY } })); }}
-          onClick={() => window.dispatchEvent(new CustomEvent("activate-live-file", { detail: path }))}>{path.split(/[\\/]/).pop()}<small>{path}</small></button>)}</nav>
-        {!recents.length && <div className="sidebar-empty"><FileText size={22} /><strong>No recent files</strong><span>Files you open will appear here.</span><button onClick={() => window.dispatchEvent(new Event("request-open-live-file"))}>Open file</button></div>}
-      </div>}
-      {(["blueprint", "snippet"] as const).filter(kind => section === kind).map(kind => <div key={kind}>
-      <div className="section-title"><h2>{kind === "blueprint" ? "Blueprints" : "Snippets"}</h2>
-        {desktop && <button className="icon-action" aria-label={`New ${kind}`} title={`New ${kind}`} onClick={() => createUntitled(kind)}><Plus size={16} /></button>}</div>
-      <nav aria-label={kind}>{entries.filter(entry => entry.kind === kind || (kind === "blueprint" && entry.kind === "template")).map(entry =>
-        <button key={entry.id} aria-current={activeKey === `library:${entry.id}` ? "page" : undefined}
-          onContextMenu={event => {
-            if (!desktop) return;
-            event.preventDefault();
-            setMenu({ entry, x: event.clientX, y: event.clientY });
-          }}
-          onDoubleClick={() => {
-            if (desktop) {
-              selection.current++;
-              setRenaming(entry);
-            }
-          }}
-          onClick={() => {
-            if (open?.document.entry.id === entry.id) { selection.current++; setShowFiles(false); setActiveKey(`library:${entry.id}`); return; }
-            const request = ++selection.current;
-            void library.read(entry.id).then(document => {
-              if (selection.current === request) display(document);
-            }).catch(reason => {
-              if (selection.current === request) setError(String(reason));
-            });
-          }}>
-          {entry.name}
-        </button>
-      )}</nav>
-      {!entries.some(entry => entry.kind === kind || (kind === "blueprint" && entry.kind === "template")) && <div className="sidebar-empty">{kind === "blueprint" ? <Library size={22} /> : <Blocks size={22} />}<strong>No {kind}s</strong><button onClick={() => createUntitled(kind)}>Create {kind}</button></div>}
-      </div>)}
-      {section === "discover" && <div className="section-title"><h2>Discover</h2></div>}
-      <div className="sidebar-resize" role="separator" aria-label="Resize sidebar" onPointerDown={resizeSidebar} />
-    </aside>
-    <div className="workspace">
-    <div className="tabs" role="tablist" aria-label="Open items" onClick={event => { if (event.target === event.currentTarget) setShowCreateChoice(true); }}>
-      {tabs.map(tab => <div key={tab.key} className={activeKey === tab.key ? "tab active" : "tab"}
-        onMouseDown={event => { if (event.button === 1) event.preventDefault(); }}
-        onAuxClick={event => { if (event.button === 1) { event.preventDefault(); closeTab(tab); } }}>
-        <button role="tab" aria-selected={activeKey === tab.key} title={tab.type === "file" ? tab.path : tab.title} onClick={() => activateTab(tab)}
-          onContextMenu={event => {
-            event.preventDefault();
+  return (
+    <div
+      className={macTitlebar ? "shell mac-overlay" : "shell"}
+      style={{ gridTemplateColumns: `48px ${sidebarWidth}px minmax(0, 1fr)` }}
+      aria-busy={busy}
+      inert={busy}
+    >
+      {macTitlebar && <div id="native-toolbar" data-tauri-drag-region />}
+      <div className="rail" aria-label="Navigation">
+        {(
+          [
+            ["files", FileText, "Files"],
+            ["blueprint", Library, "Blueprints"],
+            ["snippet", Blocks, "Snippets"],
+            ["discover", Globe, "Discover"],
+          ] as const
+        ).map(([id, Icon, label], index) => (
+          <button
+            key={id}
+            className={section === id ? "selected" : ""}
+            aria-label={`${label} (⌥⌘${index + 1})`}
+            title={`${label} (⌥⌘${index + 1})`}
+            onClick={() => {
+              setSection(id);
+              if (id === "discover") setShowSkills(true);
+            }}
+          >
+            <Icon size={19} aria-hidden="true" />
+          </button>
+        ))}
+      </div>
+      <aside>
+        {section === "files" && (
+          <div>
+            <div className="section-title">
+              <h2>Files</h2>
+              <span>
+                <button
+                  className="icon-action"
+                  aria-label="Open file (⌘O)"
+                  title="Open file (⌘O)"
+                  onClick={() => liveFiles.current?.openFile()}
+                >
+                  <FolderOpen size={16} />
+                </button>
+                <button
+                  className="icon-action"
+                  aria-label="Scan directory"
+                  title="Scan directory for instructions"
+                  onClick={() => void scanDirectory()}
+                >
+                  <FolderSearch size={16} />
+                </button>
+                <button
+                  className="icon-action"
+                  aria-label="Open remote document (⇧⌥O)"
+                  title="Open remote document (⇧⌥O)"
+                  onClick={() => setShowSources(true)}
+                >
+                  <Globe size={16} />
+                </button>
+              </span>
+            </div>
+            {scanError && <p role="alert">{scanError}</p>}
+            {scanResults && (
+              <>
+                <div className="scan-heading">
+                  Scanned files{" "}
+                  <button
+                    className="icon-action"
+                    title="Clear scan results"
+                    aria-label="Clear scan results"
+                    onClick={() => setScanResults(undefined)}
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+                <nav aria-label="Scanned files">
+                  {scanResults.map((path) => (
+                    <button
+                      key={path}
+                      title={path}
+                      aria-current={
+                        activeKey === `file:${path}` ? "page" : undefined
+                      }
+                      onClick={() => liveFiles.current?.activate(path)}
+                    >
+                      {path.split(/[\\/]/).pop()}
+                      <small>{path}</small>
+                    </button>
+                  ))}
+                  {!scanResults.length && <p>No instruction files found.</p>}
+                </nav>
+              </>
+            )}
+            <nav aria-label="Recent files">
+              {recents.map((path) => (
+                <button
+                  key={path}
+                  title={path}
+                  aria-current={
+                    activeKey === `file:${path}` ? "page" : undefined
+                  }
+                  onContextMenu={(event) => {
+                    event.preventDefault();
+                    liveFiles.current?.openContextMenu(
+                      path,
+                      event.clientX,
+                      event.clientY,
+                    );
+                  }}
+                  onClick={() => liveFiles.current?.activate(path)}
+                >
+                  {path.split(/[\\/]/).pop()}
+                  <small>{path}</small>
+                </button>
+              ))}
+            </nav>
+            {!recents.length && (
+              <div className="sidebar-empty">
+                <FileText size={22} />
+                <strong>No recent files</strong>
+                <span>Files you open will appear here.</span>
+                <button onClick={() => liveFiles.current?.openFile()}>
+                  Open file
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+        {(["blueprint", "snippet"] as const)
+          .filter((kind) => section === kind)
+          .map((kind) => (
+            <div key={kind}>
+              <div className="section-title">
+                <h2>{kind === "blueprint" ? "Blueprints" : "Snippets"}</h2>
+                {desktop && (
+                  <button
+                    className="icon-action"
+                    aria-label={`New ${kind}`}
+                    title={`New ${kind}`}
+                    onClick={() => createUntitled(kind)}
+                  >
+                    <Plus size={16} />
+                  </button>
+                )}
+              </div>
+              <nav aria-label={kind}>
+                {entries
+                  .filter(
+                    (entry) =>
+                      entry.kind === kind ||
+                      (kind === "blueprint" && entry.kind === "template"),
+                  )
+                  .map((entry) => (
+                    <button
+                      key={entry.id}
+                      aria-current={
+                        activeKey === `library:${entry.id}` ? "page" : undefined
+                      }
+                      onContextMenu={(event) => {
+                        if (!desktop) return;
+                        event.preventDefault();
+                        setMenu({ entry, x: event.clientX, y: event.clientY });
+                      }}
+                      onDoubleClick={() => {
+                        if (desktop) {
+                          selection.current++;
+                          setRenaming(entry);
+                        }
+                      }}
+                      onClick={() => {
+                        if (open?.document.entry.id === entry.id) {
+                          selection.current++;
+                          setShowFiles(false);
+                          setActiveKey(`library:${entry.id}`);
+                          return;
+                        }
+                        const request = ++selection.current;
+                        void library
+                          .read(entry.id)
+                          .then((document) => {
+                            if (selection.current === request)
+                              display(document);
+                          })
+                          .catch((reason) => {
+                            if (selection.current === request)
+                              setError(String(reason));
+                          });
+                      }}
+                    >
+                      {entry.name}
+                    </button>
+                  ))}
+              </nav>
+              {!entries.some(
+                (entry) =>
+                  entry.kind === kind ||
+                  (kind === "blueprint" && entry.kind === "template"),
+              ) && (
+                <div className="sidebar-empty">
+                  {kind === "blueprint" ? (
+                    <Library size={22} />
+                  ) : (
+                    <Blocks size={22} />
+                  )}
+                  <strong>No {kind}s</strong>
+                  <button onClick={() => createUntitled(kind)}>
+                    Create {kind}
+                  </button>
+                </div>
+              )}
+            </div>
+          ))}
+        {section === "discover" && (
+          <div className="section-title">
+            <h2>Discover</h2>
+          </div>
+        )}
+        <div
+          className="sidebar-resize"
+          role="separator"
+          aria-label="Resize sidebar"
+          onPointerDown={resizeSidebar}
+        />
+      </aside>
+      <div className="workspace">
+        <TabBar
+          tabs={tabs}
+          activeKey={activeKey}
+          onCreate={() => setShowCreateChoice(true)}
+          onActivate={activateTab}
+          onClose={(tab) => void closeTab(tab)}
+          onContextMenu={(tab, x, y) => {
             if (tab.type === "library") {
-              const entry = entries.find(item => item.id === tab.id);
-              if (entry) setMenu({ entry, x: event.clientX, y: event.clientY });
+              const entry = entries.find((item) => item.id === tab.id);
+              if (entry) setMenu({ entry, x, y });
             } else if (tab.type === "file") {
-              window.dispatchEvent(new CustomEvent("live-file-context-menu", { detail: { path: tab.path, x: event.clientX, y: event.clientY } }));
+              liveFiles.current?.openContextMenu(tab.path, x, y);
             } else {
-              setRemoteMenu({ tab, x: event.clientX, y: event.clientY });
+              setRemoteMenu({ tab, x, y });
             }
-          }}>{tab.title}{tab.dirty && <span className="tab-dirty" aria-label="Unsaved changes"> ●</span>}</button>
-        <button className="close-tab" aria-label={`Close ${tab.title}`} onClick={() => closeTab(tab)}><X size={14} aria-hidden="true" /></button>
-      </div>)}
-    </div>
-    <div className="workspace-content">
-    {!showFiles && section !== "discover" && (activeKey?.startsWith("skill:") || activeKey?.startsWith("remote:")) && (() => {
-      const tab = tabs.find(item => item.key === activeKey);
-      if (!tab || (tab.type !== "skill" && tab.type !== "remote")) return null;
-      const content = tab.type === "skill" ? tab.document.content : tab.source.content;
-      const location = tab.type === "skill" ? tab.document.source_repo || tab.document.url : `${tab.source.repository}/blob/${tab.source.revision}/${tab.source.path}`;
-      const revision = tab.type === "skill" ? tab.document.revision : tab.source.revision;
-      return <main><DocumentToolbar><div><h1 title={`${location}${revision ? ` · ${revision}` : ""}`}>{tab.title} <small className="source-caption">{revision ? revision.slice(0, 8) : "Remote"}</small></h1></div><div className="actions">
-          <button className="icon-action" title={rendered ? "View Markdown source (⇧⌘X)" : "View rendered Markdown (⇧⌘X)"} aria-label={rendered ? "View Markdown source (⇧⌘X)" : "View rendered Markdown (⇧⌘X)"} onClick={() => setRendered(!rendered)}>{rendered ? <CodeXml size={18} /> : <BookOpen size={18} />}</button>
-          <button className="icon-action" title="Toggle inspector (⌘I)" aria-label="Toggle inspector (⌘I)" onClick={() => window.dispatchEvent(new Event("toggle-inspector"))}><PanelRight size={18} /></button>
-        </div></DocumentToolbar>
-        <DocumentEditor key={tab.key} content={content} base={content} readOnly onEdit={() => {}} rendered={rendered} setRendered={setRendered} status="Read-only" frontmatter={tab.type === "skill"} onExport={() => setExportContent(content)} onFork={() => void perform(async () => { const document = await library.create(`${tab.title} copy`, content, "blueprint"); setEntries(await library.list()); display(document); })} />
-      </main>;
-    })()}
-    {!showFiles && section !== "discover" && !activeKey?.startsWith("skill:") && !activeKey?.startsWith("remote:") && <main>
-      {error && <div className="notice" role="alert">{error} <button onClick={refresh}>Reload from disk</button></div>}
-      {conflict && <div className="notice" role="alert">
-        The file changed while this draft was open. Create a copy of the current text to keep it separately.
-        <ConflictDiff base={open.draft.base} disk={open.document.content} draft={open.draft.text} />
-        <button onClick={() => setCreating({ kind: open.document.entry.kind === "template" ? "blueprint" : open.document.entry.kind, copy: true })}>Create a copy</button>
-        <button onClick={() => void discardConflict(open)}>Discard draft and use disk version</button>
-      </div>}
-      {open ? <>
-        <DocumentToolbar>
-          <div>{editingTitle === open.document.entry.id ? <input ref={titleInput} className="title-input" autoFocus value={titleDraft} onChange={event => setTitleDraft(event.target.value)} onKeyDown={event => {
-            if (event.key === "Escape") setEditingTitle(undefined);
-            if (event.key === "Enter") event.currentTarget.blur();
-          }} onBlur={() => {
-            const id = open.document.entry.id;
-            setEditingTitle(undefined);
-            if (titleDraft.trim() && titleDraft.trim() !== open.document.entry.name) void perform(async () => {
-              const entry = await library.rename(id, titleDraft);
-              setEntries(previous => previous.map(item => item.id === id ? entry : item));
-              setTabs(previous => previous.map(tab => tab.type === "library" && tab.id === id ? { ...tab, title: entry.name } : tab));
-              setOpen(previous => previous && previous.document.entry.id === id ? { ...previous, document: { ...previous.document, entry } } : previous);
+          }}
+        />
+        <div className="workspace-content">
+          {!showFiles &&
+            section !== "discover" &&
+            (activeKey?.startsWith("skill:") ||
+              activeKey?.startsWith("remote:")) &&
+            (() => {
+              const tab = tabs.find((item) => item.key === activeKey);
+              if (!tab || (tab.type !== "skill" && tab.type !== "remote"))
+                return null;
+              const content =
+                tab.type === "skill"
+                  ? tab.document.content
+                  : tab.source.content;
+              const location =
+                tab.type === "skill"
+                  ? tab.document.source_repo || tab.document.url
+                  : `${tab.source.repository}/blob/${tab.source.revision}/${tab.source.path}`;
+              const revision =
+                tab.type === "skill"
+                  ? tab.document.revision
+                  : tab.source.revision;
+              return (
+                <main>
+                  <DocumentToolbar>
+                    <div>
+                      <h1
+                        title={`${location}${revision ? ` · ${revision}` : ""}`}
+                      >
+                        {tab.title}{" "}
+                        <small className="source-caption">
+                          {revision ? revision.slice(0, 8) : "Remote"}
+                        </small>
+                      </h1>
+                    </div>
+                    <div className="actions">
+                      <button
+                        className="icon-action"
+                        title={
+                          rendered
+                            ? "View Markdown source (⇧⌘X)"
+                            : "View rendered Markdown (⇧⌘X)"
+                        }
+                        aria-label={
+                          rendered
+                            ? "View Markdown source (⇧⌘X)"
+                            : "View rendered Markdown (⇧⌘X)"
+                        }
+                        onClick={() => setRendered(!rendered)}
+                      >
+                        {rendered ? (
+                          <CodeXml size={18} />
+                        ) : (
+                          <BookOpen size={18} />
+                        )}
+                      </button>
+                      <button
+                        className="icon-action"
+                        title="Toggle inspector (⌘I)"
+                        aria-label="Toggle inspector (⌘I)"
+                        onClick={() =>
+                          window.dispatchEvent(new Event("toggle-inspector"))
+                        }
+                      >
+                        <PanelRight size={18} />
+                      </button>
+                    </div>
+                  </DocumentToolbar>
+                  <DocumentEditor
+                    key={tab.key}
+                    content={content}
+                    base={content}
+                    readOnly
+                    onEdit={() => {}}
+                    rendered={rendered}
+                    setRendered={setRendered}
+                    status="Read-only"
+                    frontmatter={tab.type === "skill"}
+                    onExport={() => setExportContent(content)}
+                    onFork={() =>
+                      void perform(async () => {
+                        const document = await library.create(
+                          `${tab.title} copy`,
+                          content,
+                          "blueprint",
+                        );
+                        setEntries(await library.list());
+                        display(document);
+                      })
+                    }
+                  />
+                </main>
+              );
+            })()}
+          {!showFiles &&
+            section !== "discover" &&
+            !activeKey?.startsWith("skill:") &&
+            !activeKey?.startsWith("remote:") && (
+              <main>
+                {error && (
+                  <div className="notice" role="alert">
+                    {error} <button onClick={refresh}>Reload from disk</button>
+                  </div>
+                )}
+                {conflict && (
+                  <div className="notice" role="alert">
+                    The file changed while this draft was open. Create a copy of
+                    the current text to keep it separately.
+                    <ConflictDiff
+                      base={open.draft.base}
+                      disk={open.document.content}
+                      draft={open.draft.text}
+                    />
+                    <button
+                      onClick={() =>
+                        setCreating({
+                          kind:
+                            open.document.entry.kind === "template"
+                              ? "blueprint"
+                              : open.document.entry.kind,
+                          copy: true,
+                        })
+                      }
+                    >
+                      Create a copy
+                    </button>
+                    <button onClick={() => void discardConflict(open)}>
+                      Discard draft and use disk version
+                    </button>
+                  </div>
+                )}
+                {open ? (
+                  <>
+                    <DocumentToolbar>
+                      <div>
+                        {editingTitle === open.document.entry.id ? (
+                          <input
+                            ref={titleInput}
+                            className="title-input"
+                            autoFocus
+                            value={titleDraft}
+                            onChange={(event) =>
+                              setTitleDraft(event.target.value)
+                            }
+                            onKeyDown={(event) => {
+                              if (event.key === "Escape")
+                                setEditingTitle(undefined);
+                              if (event.key === "Enter")
+                                event.currentTarget.blur();
+                            }}
+                            onBlur={() => {
+                              const id = open.document.entry.id;
+                              setEditingTitle(undefined);
+                              if (
+                                titleDraft.trim() &&
+                                titleDraft.trim() !== open.document.entry.name
+                              )
+                                void perform(async () => {
+                                  const entry = await library.rename(
+                                    id,
+                                    titleDraft,
+                                  );
+                                  setEntries((previous) =>
+                                    previous.map((item) =>
+                                      item.id === id ? entry : item,
+                                    ),
+                                  );
+                                  setTabs((previous) =>
+                                    previous.map((tab) =>
+                                      tab.type === "library" && tab.id === id
+                                        ? { ...tab, title: entry.name }
+                                        : tab,
+                                    ),
+                                  );
+                                  setOpen((previous) =>
+                                    previous &&
+                                    previous.document.entry.id === id
+                                      ? {
+                                          ...previous,
+                                          document: {
+                                            ...previous.document,
+                                            entry,
+                                          },
+                                        }
+                                      : previous,
+                                  );
+                                });
+                            }}
+                          />
+                        ) : (
+                          <h1
+                            onDoubleClick={() => {
+                              if (desktop) setRenaming(open.document.entry);
+                            }}
+                            onContextMenu={(event) => {
+                              if (desktop) {
+                                event.preventDefault();
+                                setMenu({
+                                  entry: open.document.entry,
+                                  x: event.clientX,
+                                  y: event.clientY,
+                                });
+                              }
+                            }}
+                          >
+                            {open.document.entry.name}
+                          </h1>
+                        )}
+                      </div>
+                      {desktop && (
+                        <div className="actions">
+                          <button
+                            className="icon-action"
+                            aria-label="Toggle AI Assistant"
+                            title="Toggle AI Assistant"
+                            onClick={() => setAiOpen(!aiOpen)}
+                          >
+                            <Sparkles size={18} />
+                          </button>
+                          {open.document.source?.url && (
+                            <button
+                              className="icon-action"
+                              aria-label="Open original source"
+                              title={`Open original source: ${open.document.source.title}`}
+                              onClick={() =>
+                                void library
+                                  .openSource(open.document.source!.url!)
+                                  .catch((reason) => setError(String(reason)))
+                              }
+                            >
+                              <ExternalLink size={18} />
+                            </button>
+                          )}
+                          <button
+                            className="icon-action"
+                            aria-label="Toggle reference pane (⌃])"
+                            title="Toggle reference pane (⌃])"
+                            onClick={() => {
+                              setReferenceOpen(!referenceOpen);
+                              setInsertion(undefined);
+                            }}
+                          >
+                            <Columns2 size={18} />
+                          </button>
+                          <button
+                            className="icon-action"
+                            aria-label={
+                              rendered
+                                ? "View Markdown source (⇧⌘X)"
+                                : "View rendered Markdown (⇧⌘X)"
+                            }
+                            title={
+                              rendered
+                                ? "View Markdown source (⇧⌘X)"
+                                : "View rendered Markdown (⇧⌘X)"
+                            }
+                            onClick={() => setRendered(!rendered)}
+                          >
+                            {rendered ? (
+                              <CodeXml size={18} />
+                            ) : (
+                              <BookOpen size={18} />
+                            )}
+                          </button>
+                          <button
+                            className="icon-action"
+                            aria-label="Toggle inspector (⌘I)"
+                            title="Toggle inspector (⌘I)"
+                            onClick={() =>
+                              window.dispatchEvent(
+                                new Event("toggle-inspector"),
+                              )
+                            }
+                          >
+                            <PanelRight size={18} />
+                          </button>
+                        </div>
+                      )}
+                    </DocumentToolbar>
+                    <DocumentEditor
+                      key={`${open.document.entry.id}:${open.generation}`}
+                      documentKey={`library:${open.document.entry.id}`}
+                      content={open.draft.text}
+                      base={open.draft.base}
+                      onEdit={edit}
+                      readOnly={!desktop}
+                      rendered={rendered}
+                      setRendered={setRendered}
+                      status={
+                        desktop
+                          ? dirty
+                            ? "Unsaved changes"
+                            : "Saved locally"
+                          : "Read-only"
+                      }
+                      referenceOpen={referenceOpen}
+                      aiOpen={aiOpen}
+                      reference={reference}
+                      aiMerge={aiMerge}
+                      aiSourceRewrite={aiSourceRewrite}
+                      reviewActions={reviewActions}
+                      onToggleAI={toggleAI}
+                      onAISettings={(section) => setAiSettings(section)}
+                      settingsRevision={settingsRevision}
+                      documentName={open.document.entry.name}
+                      insertion={insertion}
+                      onInsertionDone={() => setInsertion(undefined)}
+                      onExport={() => setExportContent(open.draft.text)}
+                      onFork={
+                        desktop ? () => fork(open.document.entry) : undefined
+                      }
+                    />
+                  </>
+                ) : (
+                  <div className="empty-state">
+                    <PanelsTopLeft size={30} />
+                    <strong>No document open</strong>
+                    <span>
+                      Open an existing file or create a blueprint to get
+                      started.
+                    </span>
+                    <button onClick={() => liveFiles.current?.openFile()}>
+                      Open file
+                    </button>
+                    <button onClick={() => setShowCreateChoice(true)}>
+                      Create new
+                    </button>
+                  </div>
+                )}
+              </main>
+            )}
+          {desktop && (
+            <LiveFiles
+              controllerRef={liveFiles}
+              active={showFiles && section !== "discover"}
+              onOpened={openFileTab}
+              onRecents={setRecents}
+              onDirty={(path, dirty) =>
+                setTabs((previous) =>
+                  previous.map((tab) =>
+                    tab.key === `file:${path}` ? { ...tab, dirty } : tab,
+                  ),
+                )
+              }
+              referenceOpen={referenceOpen}
+              aiOpen={aiOpen}
+              reference={reference}
+              aiMerge={aiMerge}
+              aiSourceRewrite={aiSourceRewrite}
+              reviewActions={reviewActions}
+              onToggleAI={toggleAI}
+              onToggleReference={toggleReference}
+              onAISettings={(section) => setAiSettings(section)}
+              settingsRevision={settingsRevision}
+              insertion={insertion}
+              onInsertionDone={() => setInsertion(undefined)}
+              onReference={openFileReference}
+              onFork={(path, content) =>
+                void perform(async () => {
+                  const name = path.split(/[\\/]/).pop() || "Document";
+                  const document = await library.create(
+                    `${name} copy`,
+                    content,
+                    "blueprint",
+                  );
+                  setEntries(await library.list());
+                  display(document);
+                })
+              }
+            />
+          )}
+          {showSkills && (
+            <SkillsBrowser
+              active={section === "discover"}
+              onReference={(skill, document) => {
+                setReference({
+                  title: skill.title,
+                  content: document.content,
+                  url: document.source_repo || document.url,
+                  revision: document.revision || undefined,
+                });
+                setReferenceOpen(true);
+                const tab = tabs.find((item) => item.key === activeKey);
+                setSection(
+                  tab?.type === "library" &&
+                    entries.find((entry) => entry.id === tab.id)?.kind ===
+                      "snippet"
+                    ? "snippet"
+                    : tab?.type === "library"
+                      ? "blueprint"
+                      : "files",
+                );
+              }}
+              onOpen={(skill, document) => {
+                selection.current++;
+                const tab: Tab = {
+                  key: `skill:${skill.slug}`,
+                  title: skill.title,
+                  type: "skill",
+                  skill,
+                  document,
+                };
+                setTabs((previous) => upsertTab(previous, tab));
+                setActiveKey(tab.key);
+                setShowFiles(false);
+                setSection("files");
+              }}
+            />
+          )}
+          {referenceOpen && section !== "discover" && (
+            <div
+              className="reference-container"
+              style={{
+                width: referenceWidth,
+                display: aiOpen ? "none" : undefined,
+              }}
+            >
+              <div
+                className="reference-resize"
+                role="separator"
+                aria-label="Resize reference pane"
+                onPointerDown={resizeReference}
+              />
+              <ReferencePane
+                entries={entries}
+                recents={recents}
+                reference={reference}
+                clippings={clippings}
+                setClippings={setClippings}
+                setReference={(document) => {
+                  setReference(document);
+                  setAiMerge(undefined);
+                  setAiSourceRewrite(undefined);
+                }}
+                onClose={() => {
+                  setReferenceOpen(false);
+                  setInsertion(undefined);
+                }}
+                canInsert={
+                  !!activeKey &&
+                  (activeKey.startsWith("library:") ||
+                    activeKey.startsWith("file:"))
+                }
+                onInsert={(content) => {
+                  setRendered(false);
+                  setInsertion(content);
+                }}
+                onCancelInsert={() => setInsertion(undefined)}
+                onMerge={(source) => {
+                  setAiSourceRewrite(undefined);
+                  setAiMerge(source);
+                  setAiOpen(true);
+                }}
+                onRewrite={(source) => {
+                  setAiMerge(undefined);
+                  setAiSourceRewrite(source);
+                  setAiOpen(true);
+                }}
+                onCreated={() => {
+                  void library
+                    .list()
+                    .then(setEntries)
+                    .catch((reason) => setError(String(reason)));
+                }}
+              />
+            </div>
+          )}
+        </div>
+      </div>
+      {aiSettings && (
+        <AISettings
+          initial={aiSettings}
+          onClose={() => {
+            setAiSettings(undefined);
+            setSettingsRevision((previous) => previous + 1);
+          }}
+        />
+      )}
+      {creating && (
+        <CreateTemplate
+          kind={creating.kind}
+          blueprints={entries.filter((entry) => entry.kind !== "snippet")}
+          currentName={creating.copy ? open?.document.entry.name : undefined}
+          copyCurrent={creating.copy}
+          onClose={() => setCreating(undefined)}
+          onCreate={(name, copy, templateId) => {
+            setCreating(undefined);
+            void perform(async () => {
+              let content = copy && open ? open.draft.text : "";
+              if (templateId !== undefined)
+                content = readDraft(await library.read(templateId)).text;
+              const created = await library.create(
+                name,
+                content,
+                creating.kind,
+              );
+              setEntries(await library.list());
+              display(created);
             });
-          }} /> : <h1 onDoubleClick={() => { if (desktop) setRenaming(open.document.entry); }}
-            onContextMenu={event => { if (desktop) { event.preventDefault(); setMenu({ entry: open.document.entry, x: event.clientX, y: event.clientY }); } }}>{open.document.entry.name}</h1>}</div>
-          {desktop && <div className="actions">
-            <button className="icon-action" aria-label="Toggle AI Assistant" title="Toggle AI Assistant" onClick={() => setAiOpen(!aiOpen)}><Sparkles size={18} /></button>
-            {open.document.source?.url && <button className="icon-action" aria-label="Open original source" title={`Open original source: ${open.document.source.title}`} onClick={() => void library.openSource(open.document.source!.url!).catch(reason => setError(String(reason)))}><ExternalLink size={18} /></button>}
-            <button className="icon-action" aria-label="Toggle reference pane (⌃])" title="Toggle reference pane (⌃])" onClick={() => { setReferenceOpen(!referenceOpen); setInsertion(undefined); }}><Columns2 size={18} /></button>
-            <button className="icon-action" aria-label={rendered ? "View Markdown source (⇧⌘X)" : "View rendered Markdown (⇧⌘X)"} title={rendered ? "View Markdown source (⇧⌘X)" : "View rendered Markdown (⇧⌘X)"} onClick={() => setRendered(!rendered)}>{rendered ? <CodeXml size={18} /> : <BookOpen size={18} />}</button>
-            <button className="icon-action" aria-label="Toggle inspector (⌘I)" title="Toggle inspector (⌘I)" onClick={() => window.dispatchEvent(new Event("toggle-inspector"))}><PanelRight size={18} /></button>
-          </div>}
-        </DocumentToolbar>
-        <DocumentEditor key={`${open.document.entry.id}:${open.generation}`} documentKey={`library:${open.document.entry.id}`} content={open.draft.text} base={open.draft.base} onEdit={edit} readOnly={!desktop} rendered={rendered} setRendered={setRendered} status={desktop ? dirty ? "Unsaved changes" : "Saved locally" : "Read-only"} referenceOpen={referenceOpen} aiOpen={aiOpen} reference={reference} aiMerge={aiMerge} aiSourceRewrite={aiSourceRewrite} documentName={open.document.entry.name} insertion={insertion} onInsertionDone={() => setInsertion(undefined)} onExport={() => setExportContent(open.draft.text)} onFork={desktop ? () => fork(open.document.entry) : undefined} />
-      </> : <div className="empty-state"><PanelsTopLeft size={30} /><strong>No document open</strong><span>Open an existing file or create a blueprint to get started.</span><button onClick={() => window.dispatchEvent(new Event("request-open-live-file"))}>Open file</button><button onClick={() => setShowCreateChoice(true)}>Create new</button></div>}
-    </main>}
-    {desktop && <LiveFiles active={showFiles && section !== "discover"} onOpened={openFileTab} onRecents={setRecents} onDirty={(path, dirty) => setTabs(previous => previous.map(tab => tab.key === `file:${path}` ? { ...tab, dirty } : tab))} referenceOpen={referenceOpen} aiOpen={aiOpen} reference={reference} aiMerge={aiMerge} aiSourceRewrite={aiSourceRewrite} insertion={insertion} onInsertionDone={() => setInsertion(undefined)} onReference={openFileReference} onFork={(path, content) => void perform(async () => { const name = path.split(/[\\/]/).pop() || "Document"; const document = await library.create(`${name} copy`, content, "blueprint"); setEntries(await library.list()); display(document); })} />}
-    {showSkills && <SkillsBrowser active={section === "discover"} onReference={(skill, document) => {
-      setReference({ title: skill.title, content: document.content, url: document.source_repo || document.url, revision: document.revision || undefined });
-      setReferenceOpen(true);
-      const tab = tabs.find(item => item.key === activeKey);
-      setSection(tab?.type === "library" && entries.find(entry => entry.id === tab.id)?.kind === "snippet" ? "snippet" : tab?.type === "library" ? "blueprint" : "files");
-    }} onOpen={(skill, document) => {
-      selection.current++;
-      const tab: Tab = { key: `skill:${skill.slug}`, title: skill.title, type: "skill", skill, document };
-      setTabs(previous => previous.some(item => item.key === tab.key) ? previous.map(item => item.key === tab.key ? tab : item) : [...previous, tab]);
-      setActiveKey(tab.key);
-      setShowFiles(false);
-      setSection("files");
-    }} />}
-    {referenceOpen && section !== "discover" && <div className="reference-container" style={{ width: referenceWidth, display: aiOpen ? "none" : undefined }}><div className="reference-resize" role="separator" aria-label="Resize reference pane" onPointerDown={resizeReference} /><ReferencePane entries={entries} recents={recents} reference={reference} clippings={clippings} setClippings={setClippings} setReference={document => { setReference(document); setAiMerge(undefined); setAiSourceRewrite(undefined); }} onClose={() => { setReferenceOpen(false); setInsertion(undefined); }} canInsert={!!activeKey && (activeKey.startsWith("library:") || activeKey.startsWith("file:"))} onInsert={content => { setRendered(false); setInsertion(content); }} onCancelInsert={() => setInsertion(undefined)} onCreated={() => { void library.list().then(setEntries).catch(reason => setError(String(reason))); }} /></div>}
+          }}
+        />
+      )}
+      {showCreateChoice && (
+        <CreateChoice
+          onClose={() => setShowCreateChoice(false)}
+          onCreate={(kind) => {
+            setShowCreateChoice(false);
+            createUntitled(kind);
+          }}
+        />
+      )}
+      {renaming && (
+        <RenameTemplate
+          name={renaming.name}
+          onClose={() => setRenaming(undefined)}
+          onRename={(name) => {
+            const id = renaming.id;
+            setRenaming(undefined);
+            void perform(async () => {
+              const entry = await library.rename(id, name);
+              setEntries((previous) =>
+                previous.map((item) => (item.id === entry.id ? entry : item)),
+              );
+              setTabs((previous) =>
+                previous.map((tab) =>
+                  tab.type === "library" && tab.id === entry.id
+                    ? { ...tab, title: entry.name }
+                    : tab,
+                ),
+              );
+              setOpen((previous) =>
+                previous && previous.document.entry.id === entry.id
+                  ? { ...previous, document: { ...previous.document, entry } }
+                  : previous,
+              );
+            });
+          }}
+        />
+      )}
+      {showSources && (
+        <SourcePreview
+          onClose={() => setShowSources(false)}
+          onOpen={(source) => {
+            selection.current++;
+            const tab: Tab = {
+              key: `remote:${source.repository}:${source.revision}:${source.path}`,
+              title: source.path.split("/").pop() || source.path,
+              type: "remote",
+              source,
+            };
+            setTabs((previous) =>
+              previous.some((item) => item.key === tab.key)
+                ? previous
+                : [...previous, tab],
+            );
+            setActiveKey(tab.key);
+            setShowFiles(false);
+            setSection("files");
+            setShowSources(false);
+          }}
+        />
+      )}
+      {exportContent !== undefined && (
+        <ExportDialog
+          content={exportContent}
+          onClose={() => setExportContent(undefined)}
+        />
+      )}
+      {menu && (
+        <TemplateMenu
+          name={menu.entry.name}
+          x={menu.x}
+          y={menu.y}
+          onClose={() => setMenu(undefined)}
+          actions={[
+            {
+              label: "Open as Reference",
+              icon: PanelRightOpen,
+              onSelect: () => {
+                setMenu(undefined);
+                openLibraryReference(menu.entry);
+              },
+            },
+            {
+              label: "Fork",
+              icon: GitBranch,
+              onSelect: () => {
+                setMenu(undefined);
+                fork(menu.entry);
+              },
+            },
+            {
+              label: "Rename",
+              icon: Pencil,
+              onSelect: () => {
+                setMenu(undefined);
+                setRenaming(menu.entry);
+              },
+            },
+            {
+              label: "Copy document",
+              icon: Copy,
+              onSelect: () => {
+                const entry = menu.entry;
+                setMenu(undefined);
+                void perform(async () => {
+                  const text =
+                    open?.document.entry.id === entry.id
+                      ? open.draft.text
+                      : readDraft(await library.read(entry.id)).text;
+                  await writeText(text);
+                });
+              },
+            },
+            {
+              label: "Delete",
+              icon: Trash2,
+              onSelect: () => {
+                setMenu(undefined);
+                remove(menu.entry);
+              },
+            },
+            {
+              label: "Export",
+              icon: Upload,
+              onSelect: () => {
+                const entry = menu.entry;
+                setMenu(undefined);
+                void perform(async () => {
+                  const text =
+                    open?.document.entry.id === entry.id
+                      ? open.draft.text
+                      : readDraft(await library.read(entry.id)).text;
+                  setExportContent(text);
+                });
+              },
+            },
+            {
+              label: "Copy path to file",
+              icon: Copy,
+              onSelect: () => {
+                setMenu(undefined);
+                copyPath(menu.entry);
+              },
+            },
+          ]}
+        />
+      )}
+      {remoteMenu && (
+        <TemplateMenu
+          name={remoteMenu.tab.title}
+          x={remoteMenu.x}
+          y={remoteMenu.y}
+          onClose={() => setRemoteMenu(undefined)}
+          actions={[
+            {
+              label: "Open as Reference",
+              icon: PanelRightOpen,
+              onSelect: () => {
+                const tab = remoteMenu.tab;
+                setRemoteMenu(undefined);
+                setReference(
+                  tab.type === "skill"
+                    ? {
+                        title: tab.title,
+                        content: tab.document.content,
+                        url: tab.document.source_repo || tab.document.url,
+                        revision: tab.document.revision || undefined,
+                      }
+                    : {
+                        title: tab.title,
+                        content: tab.source.content,
+                        url: tab.source.source_url,
+                        path: tab.source.path,
+                        revision: tab.source.revision,
+                      },
+                );
+                setReferenceOpen(true);
+              },
+            },
+            {
+              label: "Copy document",
+              icon: Copy,
+              onSelect: () => {
+                const tab = remoteMenu.tab;
+                setRemoteMenu(undefined);
+                void writeText(
+                  tab.type === "skill"
+                    ? tab.document.content
+                    : tab.source.content,
+                ).catch((reason) => setError(String(reason)));
+              },
+            },
+            {
+              label: "Fork",
+              icon: GitBranch,
+              onSelect: () => {
+                const tab = remoteMenu.tab;
+                setRemoteMenu(undefined);
+                void perform(async () => {
+                  const content =
+                    tab.type === "skill"
+                      ? tab.document.content
+                      : tab.source.content;
+                  const document = await library.create(
+                    `${tab.title} copy`,
+                    content,
+                    "blueprint",
+                  );
+                  setEntries(await library.list());
+                  display(document);
+                });
+              },
+            },
+            {
+              label: "Export",
+              icon: Upload,
+              onSelect: () => {
+                const tab = remoteMenu.tab;
+                setRemoteMenu(undefined);
+                setExportContent(
+                  tab.type === "skill"
+                    ? tab.document.content
+                    : tab.source.content,
+                );
+              },
+            },
+          ]}
+        />
+      )}
     </div>
-    </div>
-    {aiSettings && <AISettings initial={aiSettings} onClose={() => { setAiSettings(undefined); window.dispatchEvent(new Event("ai-settings-closed")); }} />}
-    {creating && <CreateTemplate kind={creating.kind} blueprints={entries.filter(entry => entry.kind !== "snippet")} currentName={creating.copy ? open?.document.entry.name : undefined} copyCurrent={creating.copy} onClose={() => setCreating(undefined)}
-      onCreate={(name, copy, templateId) => {
-        setCreating(undefined);
-        void perform(async () => {
-          let content = copy && open ? open.draft.text : "";
-          if (templateId !== undefined) content = readDraft(await library.read(templateId)).text;
-          const created = await library.create(name, content, creating.kind);
-          setEntries(await library.list());
-          display(created);
-        });
-      }} />}
-    {showCreateChoice && <CreateChoice onClose={() => setShowCreateChoice(false)} onCreate={kind => {
-      setShowCreateChoice(false);
-      createUntitled(kind);
-    }} />}
-    {renaming && <RenameTemplate name={renaming.name} onClose={() => setRenaming(undefined)}
-      onRename={name => {
-        const id = renaming.id;
-        setRenaming(undefined);
-        void perform(async () => {
-          const entry = await library.rename(id, name);
-          setEntries(previous => previous.map(item => item.id === entry.id ? entry : item));
-          setTabs(previous => previous.map(tab => tab.type === "library" && tab.id === entry.id ? { ...tab, title: entry.name } : tab));
-          setOpen(previous => previous && previous.document.entry.id === entry.id
-            ? { ...previous, document: { ...previous.document, entry } } : previous);
-        });
-      }} />}
-    {showSources && <SourcePreview onClose={() => setShowSources(false)} onOpen={source => {
-      selection.current++;
-      const tab: Tab = { key: `remote:${source.repository}:${source.revision}:${source.path}`, title: source.path.split("/").pop() || source.path, type: "remote", source };
-      setTabs(previous => previous.some(item => item.key === tab.key) ? previous : [...previous, tab]);
-      setActiveKey(tab.key);
-      setShowFiles(false);
-      setSection("files");
-      setShowSources(false);
-    }} />}
-    {exportContent !== undefined && <ExportDialog content={exportContent} onClose={() => setExportContent(undefined)} />}
-    {menu && <TemplateMenu name={menu.entry.name} x={menu.x} y={menu.y} onClose={() => setMenu(undefined)}
-      actions={[
-        { label: "Open as Reference", icon: PanelRightOpen, onSelect: () => { setMenu(undefined); openLibraryReference(menu.entry); } },
-        { label: "Fork", icon: GitBranch, onSelect: () => { setMenu(undefined); fork(menu.entry); } },
-        { label: "Rename", icon: Pencil, onSelect: () => { setMenu(undefined); setRenaming(menu.entry); } },
-        { label: "Copy document", icon: Copy, onSelect: () => {
-          const entry = menu.entry;
-          setMenu(undefined);
-          void perform(async () => {
-            const text = open?.document.entry.id === entry.id ? open.draft.text : readDraft(await library.read(entry.id)).text;
-            await writeText(text);
-          });
-        } },
-        { label: "Delete", icon: Trash2, onSelect: () => { setMenu(undefined); remove(menu.entry); } },
-        { label: "Export", icon: Upload, onSelect: () => {
-          const entry = menu.entry;
-          setMenu(undefined);
-          void perform(async () => {
-            const text = open?.document.entry.id === entry.id ? open.draft.text : readDraft(await library.read(entry.id)).text;
-            setExportContent(text);
-          });
-        } },
-        { label: "Copy path to file", icon: Copy, onSelect: () => { setMenu(undefined); copyPath(menu.entry); } },
-      ]} />}
-    {remoteMenu && <TemplateMenu name={remoteMenu.tab.title} x={remoteMenu.x} y={remoteMenu.y} onClose={() => setRemoteMenu(undefined)} actions={[
-      { label: "Open as Reference", icon: PanelRightOpen, onSelect: () => { const tab = remoteMenu.tab; setRemoteMenu(undefined); setReference(tab.type === "skill" ? { title: tab.title, content: tab.document.content, url: tab.document.source_repo || tab.document.url, revision: tab.document.revision || undefined } : { title: tab.title, content: tab.source.content, url: tab.source.source_url, path: tab.source.path, revision: tab.source.revision }); setReferenceOpen(true); } },
-      { label: "Copy document", icon: Copy, onSelect: () => {
-        const tab = remoteMenu.tab;
-        setRemoteMenu(undefined);
-        void writeText(tab.type === "skill" ? tab.document.content : tab.source.content).catch(reason => setError(String(reason)));
-      } },
-      { label: "Fork", icon: GitBranch, onSelect: () => {
-        const tab = remoteMenu.tab;
-        setRemoteMenu(undefined);
-        void perform(async () => {
-          const content = tab.type === "skill" ? tab.document.content : tab.source.content;
-          const document = await library.create(`${tab.title} copy`, content, "blueprint");
-          setEntries(await library.list());
-          display(document);
-        });
-      } },
-      { label: "Export", icon: Upload, onSelect: () => {
-        const tab = remoteMenu.tab;
-        setRemoteMenu(undefined);
-        setExportContent(tab.type === "skill" ? tab.document.content : tab.source.content);
-      } },
-    ]} />}
-  </div>;
+  );
 }

@@ -7,12 +7,11 @@
 - Keep Codex protocol code in `crates/codex-runner`. Start a fresh isolated session for each side of any future comparison.
 - The project instructions here apply to contributors. The editable starter shipped to users lives in `templates/project-instructions.md`.
 
-| wow | wow |
-|--|--|
-| ewq | ewq |
-
 ## Rust practices
 
+- Format Rust with `cargo fmt` and address Clippy warnings. Keep functions focused, name domain concepts explicitly, and extract modules around cohesive responsibilities.
+- Keep persistence, provider transport, protocol parsing, and IPC presentation separate. Reuse shared stream handling and validate external data at the boundary.
+- Use typed request and response structures when the protocol is stable. Avoid stringly typed state and deeply nested expressions when a named type or helper clarifies behavior.
 - Borrow inputs as `&Path` and `&str`. Own values that outlive the call, cross task boundaries, or need mutation. Keep types and fields private until another module needs them.
 - Model recoverable errors with `Result` and propagate causes with `?`. Convert errors to user-facing messages at the IPC boundary. Reserve panics for proven internal invariants and document the invariant.
 - Use `Path` and `PathBuf` throughout filesystem code. Use bound parameters for SQLite values and transactions for changes that must commit together.
@@ -26,6 +25,9 @@ Run formatting, linting, and build checks appropriate to the change. Do not run 
 
 ## Interface practices
 
+- Format and lint frontend changes with the project scripts. Separate rendering, stateful workflows, and reusable domain calculations when the boundary makes behavior easier to understand.
+- Keep document sessions, composition, discovery, and AI workflows with their feature modules. Connect React features through typed callbacks; keep native event listeners at the desktop boundary.
+- Keep React effects synchronized with their dependencies and clean up subscriptions, timers, workers, and requests. Preserve editor state and user drafts when decomposing components.
 - Keep related controls compact, aligned, and consistent across sections. Avoid duplicate actions and persistent implementation details in the interface.
 - Preserve list ordering while users navigate, document drafts, and existing undo history. Require explicit confirmation before destructive changes.
 - Show source metadata concisely without altering imported Markdown. Explain technical metrics in plain language and avoid unsupported quality labels or thresholds.
@@ -33,6 +35,12 @@ Run formatting, linting, and build checks appropriate to the change. Do not run 
 - Preserve editor line-number alignment, readable line spacing, and predictable selection and insertion behavior.
 
 ## Ways of coding
+
+- Organize code by feature or domain responsibility. Keep related behavior, types, and presentation together; reserve shared modules for capabilities used across features. Keep entry points focused on composition.
+- Make state, side effects, and dependencies explicit at module boundaries. Extract cohesive behavior when it reduces what callers need to understand; preserve existing behavior and state during refactoring.
+- Use blank lines between declarations and between logical phases within functions, including groups of related variables, effects, derived values, and return statements. Keep closely related statements together. Review vertical spacing after formatting, since formatters do not infer these groups.
+- Keep short, readable declarations and initializers on one line when practical, including small React state types and lazy initializers. When Prettier expands a particularly simple expression, use a targeted `prettier-ignore` if the single line is clearer; do not compress complex logic or remove meaningful blank lines.
+- Review component-local methods for cohesive pure calculations or domain transformations that belong in existing feature utilities. Keep state updates, effects, and event orchestration near their owning component or hook; extract only when the resulting boundary improves clarity.
 
 You are a lazy senior developer. The best code is the code never written. You solve the whole problem with the least new code. End your reply with one or two lines: what you skipped or did not check, and any risk the user must know.
 

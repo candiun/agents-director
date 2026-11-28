@@ -1,0 +1,342 @@
+import { invoke } from "@tauri-apps/api/core";
+import { ask, open as openDialog } from "@tauri-apps/plugin-dialog";
+import { listen } from "@tauri-apps/api/event";
+import {
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+  type Ref,
+} from "react";
+import { draftFor, draftKey, paths, recentKey, savedDraft } from "./liveDrafts";
+import { reconcileFile, type FileSession as Current } from "./reconciliation";
+
+export interface LiveFilesHandle {
+  openFile: () => void;
+  activate: (path: string) => void;
+  cancelLoad: () => void;
+  discardDraft: (path: string) => void;
+  openContextMenu: (path: string, x: number, y: number) => void;
+}
+
+interface Options {
+  controllerRef?: Ref<LiveFilesHandle>;
+  active: boolean;
+  insertion?: string;
+  onOpened: (path: string, dirty: boolean) => void;
+  onRecents: (paths: string[]) => void;
+  onDirty: (path: string, dirty: boolean) => void;
+}
+
+export function useLiveFileSession({
+  controllerRef,
+  active,
+  insertion,
+  onOpened,
+  onRecents,
+  onDirty,
+}: Options) {
+  const [recents, setRecents] = useState(() => paths(recentKey));
+  const [current, setCurrent] = useState<Current>();
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [menu, setMenu] = useState<{ path: string; x: number; y: number }>();
+  const [exporting, setExporting] = useState(false);
+  const [exportText, setExportText] = useState<string>();
+  const [rendered, setRendered] = useState(false);
+  const picking = useRef(false);
+  const pickRef = useRef<() => Promise<void>>(async () => {});
+  const loadRef = useRef<(path: string) => Promise<void>>(async () => {});
+  const loadVersion = useRef(0);
+  const discarding = useRef(false);
+  useEffect(() => {
+    if (insertion !== undefined) setRendered(false);
+  }, [insertion]);
+
+  function showPathMenu(event: React.MouseEvent, selected: string) {
+    event.preventDefault();
+    setMenu({ path: selected, x: event.clientX, y: event.clientY });
+  }
+
+  async function load(selected: string) {
+    if (current?.path === selected) {
+      onOpened(selected, current.draft.base !== current.draft.text);
+      return;
+    }
+    const version = ++loadVersion.current;
+    setRendered(false);
+    setBusy(true);
+    setError("");
+    try {
+      const disk = await invoke<string>("read_live_file", { path: selected });
+      if (version !== loadVersion.current) return;
+      const next = recents.includes(selected)
+        ? recents
+        : [selected, ...recents].slice(0, 30);
+      localStorage.setItem(recentKey, JSON.stringify(next));
+      setRecents(next);
+      const draft = draftFor(selected, disk);
+      setCurrent((previous) => ({
+        path: selected,
+        disk,
+        draft,
+        generation: (previous?.generation ?? 0) + 1,
+        unavailable: false,
+      }));
+      onOpened(selected, draft.base !== draft.text);
+    } catch (reason) {
+      if (version !== loadVersion.current) return;
+      setError(String(reason));
+      const draft = savedDraft(selected);
+      if (draft) {
+        setCurrent((previous) => ({
+          path: selected,
+          disk: draft.base,
+          draft,
+          generation: (previous?.generation ?? 0) + 1,
+          unavailable: true,
+        }));
+      } else setCurrent(undefined);
+      onOpened(selected, !!draft && draft.base !== draft.text);
+    } finally {
+      if (version === loadVersion.current) setBusy(false);
+    }
+  }
+
+  async function pick() {
+    if (picking.current) return;
+    picking.current = true;
+    try {
+      const selected = await openDialog({
+        multiple: false,
+        directory: false,
+        filters: [{ name: "Markdown", extensions: ["md"] }],
+      });
+      if (selected) await load(selected);
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      picking.current = false;
+    }
+  }
+  pickRef.current = pick;
+  loadRef.current = load;
+
+  useEffect(() => {
+    void invoke("update_recent_files", { paths: recents }).catch((reason) =>
+      setError(String(reason)),
+    );
+    onRecents(recents);
+  }, [recents, onRecents]);
+
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    let stopRecent: (() => void) | undefined;
+    void listen("open-live-file", () => void pickRef.current())
+      .then((stop) => {
+        if (disposed) stop();
+        else unlisten = stop;
+      })
+      .catch((reason) => setError(String(reason)));
+    void listen<string>(
+      "open-recent-file",
+      (event) => void loadRef.current(event.payload),
+    )
+      .then((stop) => {
+        if (disposed) stop();
+        else stopRecent = stop;
+      })
+      .catch((reason) => setError(String(reason)));
+    function keydown(event: KeyboardEvent) {
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        !event.shiftKey &&
+        !event.altKey &&
+        event.key.toLowerCase() === "o"
+      ) {
+        event.preventDefault();
+        void pickRef.current();
+      }
+    }
+    window.addEventListener("keydown", keydown);
+    return () => {
+      disposed = true;
+      unlisten?.();
+      stopRecent?.();
+      window.removeEventListener("keydown", keydown);
+    };
+  }, []);
+
+  useImperativeHandle(controllerRef, () => ({
+    openFile: () => void pickRef.current(),
+    activate: (path) => void loadRef.current(path),
+    cancelLoad: () => {
+      loadVersion.current++;
+      setBusy(false);
+    },
+    discardDraft: (path) => {
+      localStorage.removeItem(draftKey(path));
+      setCurrent((previous) =>
+        previous?.path === path ? undefined : previous,
+      );
+    },
+    openContextMenu: (path, x, y) => setMenu({ path, x, y }),
+  }));
+
+  const activePath = current?.path;
+  const diskRevision = current?.disk;
+
+  useEffect(() => {
+    if (activePath === undefined) return;
+    const path = activePath;
+    let active = true;
+    let checking = false;
+    async function check() {
+      if (checking || document.visibilityState !== "visible") return;
+      checking = true;
+      try {
+        const disk = await invoke<string>("read_live_file", {
+          path,
+        });
+        if (active)
+          setCurrent((previous) => reconcileFile(previous, path, disk));
+      } catch (reason) {
+        if (active) {
+          setCurrent((previous) =>
+            previous?.path === path
+              ? { ...previous, unavailable: true }
+              : previous,
+          );
+          setError(
+            `Cannot read the file. The draft is preserved. ${String(reason)}`,
+          );
+        }
+      } finally {
+        checking = false;
+      }
+    }
+    const timer = window.setInterval(() => void check(), 3000);
+    window.addEventListener("focus", check);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", check);
+    };
+  }, [activePath, diskRevision]);
+
+  function edit(text: string) {
+    if (!current) return;
+    const draft = { base: current.draft.base, text };
+    setCurrent({ ...current, draft });
+    onDirty(current.path, draft.base !== text);
+    try {
+      if (draft.base === text) localStorage.removeItem(draftKey(current.path));
+      else localStorage.setItem(draftKey(current.path), JSON.stringify(draft));
+    } catch (reason) {
+      setError(
+        `Draft recovery unavailable. Save before closing. ${String(reason)}`,
+      );
+    }
+  }
+
+  async function save() {
+    if (!current || current.unavailable || current.disk !== current.draft.base)
+      return;
+    setBusy(true);
+    try {
+      await invoke("save_live_file", {
+        path: current.path,
+        base: current.draft.base,
+        content: current.draft.text,
+      });
+      const text = current.draft.text;
+      setCurrent({ ...current, disk: text, draft: { base: text, text } });
+      onDirty(current.path, false);
+      localStorage.removeItem(draftKey(current.path));
+      setError("");
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const saveRef = useRef(save);
+  saveRef.current = save;
+  useEffect(() => {
+    if (!active) return;
+    function shortcut(event: KeyboardEvent) {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+        event.preventDefault();
+        void saveRef.current();
+      }
+    }
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, [active]);
+
+  async function discardConflict() {
+    if (!current || discarding.current) return;
+    discarding.current = true;
+    const path = current.path;
+    try {
+      if (
+        !(await ask(
+          "Discard the unsaved draft and use the current file on disk?",
+          {
+            title: "Discard draft",
+            kind: "warning",
+            okLabel: "Discard Draft",
+            cancelLabel: "Cancel",
+          },
+        ))
+      )
+        return;
+      setBusy(true);
+      const disk = await invoke<string>("read_live_file", { path });
+      localStorage.removeItem(draftKey(path));
+      setCurrent((previous) =>
+        previous?.path === path
+          ? {
+              ...previous,
+              disk,
+              unavailable: false,
+              draft: { base: disk, text: disk },
+              generation: previous.generation + 1,
+            }
+          : previous,
+      );
+      onDirty(path, false);
+      setError("");
+    } catch (reason) {
+      setError(
+        `Cannot discard the draft. The draft remains available. ${String(reason)}`,
+      );
+    } finally {
+      discarding.current = false;
+      setBusy(false);
+    }
+  }
+
+  const conflict = current && current.draft.base !== current.disk;
+  return {
+    current,
+    setCurrent,
+    error,
+    setError,
+    busy,
+    menu,
+    setMenu,
+    exporting,
+    setExporting,
+    exportText,
+    setExportText,
+    rendered,
+    setRendered,
+    showPathMenu,
+    edit,
+    discardConflict,
+    conflict,
+  };
+}

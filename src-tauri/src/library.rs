@@ -45,6 +45,7 @@ impl Kind {
             Self::Blueprint => "blueprint",
         }
     }
+
     fn folder(self) -> &'static str {
         match self {
             Self::Template => "templates",
@@ -85,6 +86,7 @@ impl Library {
         for kind in [Kind::Template, Kind::Snippet, Kind::Blueprint] {
             fs::create_dir_all(folder.join(kind.folder()))?;
         }
+
         let mut db = Connection::open(root.join("library.sqlite3"))?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         match tx.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))? {
@@ -98,16 +100,20 @@ impl Library {
             1..=3 => {}
             _ => return Err(Error::Version),
         }
+
         if tx.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))? == 1 {
             tx.execute_batch(include_str!("../migrations/002_library_items.sql"))?;
         }
         if tx.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))? == 2 {
             tx.execute_batch(include_str!("../migrations/003_source_metadata.sql"))?;
         }
+
         tx.commit()?;
+
         let mut library = Self { db, folder };
         library.finish_creations()?;
         library.finish_deletions()?;
+
         Ok(library)
     }
 
@@ -128,6 +134,7 @@ impl Library {
                     kind_from_row(row, 2)?,
                 ))
             })?;
+
             for entry in entries {
                 let (id, content, kind) = entry?;
                 let directory = self.folder.join(kind.folder());
@@ -140,6 +147,7 @@ impl Library {
                 }
             }
         }
+
         tx.execute(
             "UPDATE templates SET pending_markdown = NULL WHERE pending_markdown IS NOT NULL",
             [],
@@ -171,10 +179,12 @@ impl Library {
         if name.is_empty() {
             return Err(Error::EmptyName);
         }
+
         self.db.execute(
             "INSERT INTO templates (name, pending_markdown, kind, source_metadata) VALUES (?1, ?2, ?3, ?4)",
             params![name, content, kind.as_str(), source.map(|value| serde_json::to_string(&value)).transpose().map_err(io::Error::other)?],
         )?;
+
         let id = self.db.last_insert_rowid();
         self.finish_creations()?;
         self.read(id)
@@ -185,13 +195,16 @@ impl Library {
         if name.is_empty() {
             return Err(Error::EmptyName);
         }
+
         let changed = self.db.execute(
             "UPDATE templates SET name = ?1 WHERE id = ?2 AND pending_deletion = 0",
             params![name, id],
         )?;
+
         if changed == 0 {
             return Err(rusqlite::Error::QueryReturnedNoRows.into());
         }
+
         Ok(self.db.query_row(
             "SELECT id, name, kind FROM templates WHERE id = ?1",
             [id],
@@ -306,6 +319,7 @@ fn read_template_file(path: &Path) -> io::Result<String> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
+
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;

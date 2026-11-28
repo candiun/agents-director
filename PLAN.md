@@ -72,6 +72,9 @@
 
 ## AI-assisted editing
 
+- [x] Add ChatGPT plan sign-in, protected session storage, account-specific model discovery, and streamed Responses API requests.
+- [ ] Verify ChatGPT sign-in, renewal, sign-out, model discovery, usage-limit handling, and document review with an eligible account.
+- [ ] Support switching among multiple saved ChatGPT account registrations.
 - [x] Add OpenAI-compatible provider configuration, system credential storage, model discovery, streaming, cancellation, and endpoint validation.
 - [x] Add persistent prompt overrides, request previews, local prompt resolution, and explicit remote-provider disclosure.
 - [x] Add document and selection transformations, reference merge, custom-text references, and temporary clippings.

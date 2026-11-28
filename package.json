@@ -10,7 +10,12 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "desktop": "tauri dev",
-    "desktop:build": "tauri build"
+    "desktop:build": "tauri build",
+    "format": "prettier --write \"ui/**/*.{ts,tsx,css}\"",
+    "format:check": "prettier --check \"ui/**/*.{ts,tsx,css}\"",
+    "lint": "eslint \"ui/**/*.{ts,tsx}\"",
+    "format:rust": "cargo fmt --all",
+    "lint:rust": "cargo clippy --workspace --locked -- -D warnings"
   },
   "dependencies": {
     "@codemirror/commands": "^6.0.0",
@@ -36,12 +41,18 @@
     "yaml": "^2.9.1"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@tauri-apps/cli": "^2.0.0",
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^5.0.0",
+    "eslint": "^10.16.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^17.14.0",
+    "prettier": "^3.10.1",
     "typescript": "~5.9.0",
+    "typescript-eslint": "^8.74.0",
     "vite": "^7.0.0"
   }
 }

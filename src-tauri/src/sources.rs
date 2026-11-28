@@ -25,6 +25,7 @@ pub async fn preview(repository: &str, revision: Option<&str>) -> Result<SourceD
     {
         return Err("Enter an HTTPS GitHub repository URL.".into());
     }
+
     let parts: Vec<String> = url
         .path_segments()
         .ok_or("Invalid repository URL")?
@@ -45,17 +46,20 @@ pub async fn preview(repository: &str, revision: Option<&str>) -> Result<SourceD
     {
         return Err("Enter a GitHub URL in the form https://github.com/owner/repository.".into());
     }
+
     let owner = &parts[0];
     let repo = parts[1].strip_suffix(".git").unwrap_or(&parts[1]);
     if repo.is_empty() || owner == "." || owner == ".." || repo == "." || repo == ".." {
         return Err("Invalid GitHub repository name.".into());
     }
+
     let client = reqwest::Client::builder()
         .user_agent("agents-director")
         .timeout(Duration::from_secs(20))
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|error| error.to_string())?;
+
     let base = format!("https://api.github.com/repos/{owner}/{repo}");
     let (sha, path) = if parts.len() == 2 {
         (
@@ -80,6 +84,7 @@ pub async fn preview(repository: &str, revision: Option<&str>) -> Result<SourceD
         }
         found.ok_or("GitHub could not resolve the file's branch or revision.")?
     };
+
     if !path.to_ascii_lowercase().ends_with(".md")
         || path
             .split('/')
@@ -87,6 +92,7 @@ pub async fn preview(repository: &str, revision: Option<&str>) -> Result<SourceD
     {
         return Err("Choose a Markdown file in the repository.".into());
     }
+
     let mut file_url =
         Url::parse(&format!("{base}/contents/")).map_err(|error| error.to_string())?;
     file_url
@@ -94,6 +100,7 @@ pub async fn preview(repository: &str, revision: Option<&str>) -> Result<SourceD
         .map_err(|_| "Invalid repository path.")?
         .pop_if_empty()
         .extend(path.split('/'));
+
     let file: Value = client
         .get(file_url)
         .query(&[("ref", &sha)])
@@ -105,9 +112,11 @@ pub async fn preview(repository: &str, revision: Option<&str>) -> Result<SourceD
         .json()
         .await
         .map_err(|error| error.to_string())?;
+
     if file["type"] != "file" || file["size"].as_u64().unwrap_or(u64::MAX) > 1_000_000 {
         return Err("The file must be a regular file under 1 MB.".into());
     }
+
     let encoded = file["content"]
         .as_str()
         .ok_or("GitHub returned no file content.")?
@@ -116,6 +125,7 @@ pub async fn preview(repository: &str, revision: Option<&str>) -> Result<SourceD
         .decode(encoded)
         .map_err(|error| error.to_string())?;
     let content = String::from_utf8(bytes).map_err(|error| error.to_string())?;
+
     Ok(SourceDocument {
         source_url: repository.to_owned(),
         repository: format!("https://github.com/{owner}/{repo}"),
