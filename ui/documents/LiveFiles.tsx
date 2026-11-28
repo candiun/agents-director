@@ -11,8 +11,6 @@ import { TemplateMenu } from "../shared/TemplateMenu";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import {
   BookOpen,
-  CodeXml,
-  Columns2,
   Copy,
   PanelRight,
   PanelRightOpen,
@@ -35,6 +33,7 @@ interface Props {
   onInsertionDone: () => void;
   onReference: (path: string, content?: string) => void;
   onFork: (path: string, content: string) => void;
+  onCreateSnippet: (content: string) => void;
   aiOpen: boolean;
   aiFocusRequest?: PromptFocusRequest;
   onAIFocusHandled: () => void;
@@ -44,6 +43,7 @@ interface Props {
   reviewActions: ReviewActions;
   onReviewActive: (active: boolean) => void;
   onToggleAI: () => void;
+  onChooseReference: () => void;
   onToggleReference: () => void;
   onAISettings: (section: "providers" | "prompts") => void;
   settingsRevision: number;
@@ -62,6 +62,7 @@ export function LiveFiles({
   onInsertionDone,
   onReference,
   onFork,
+  onCreateSnippet,
   aiOpen,
   aiFocusRequest,
   onAIFocusHandled,
@@ -71,6 +72,7 @@ export function LiveFiles({
   reviewActions,
   onReviewActive,
   onToggleAI,
+  onChooseReference,
   onToggleReference,
   onAISettings,
   settingsRevision,
@@ -176,23 +178,7 @@ export function LiveFiles({
                     aria-label="Toggle reference pane (⌃])"
                     onClick={onToggleReference}
                   >
-                    <Columns2 size={18} />
-                  </button>
-                  <button
-                    className="icon-action"
-                    title={
-                      rendered
-                        ? "View Markdown source (⇧⌘X)"
-                        : "View rendered Markdown (⇧⌘X)"
-                    }
-                    aria-label={
-                      rendered
-                        ? "View Markdown source (⇧⌘X)"
-                        : "View rendered Markdown (⇧⌘X)"
-                    }
-                    onClick={() => setRendered(!rendered)}
-                  >
-                    {rendered ? <CodeXml size={18} /> : <BookOpen size={18} />}
+                    <BookOpen size={18} />
                   </button>
                   <button
                     className="icon-action"
@@ -230,6 +216,7 @@ export function LiveFiles({
                 reviewActions={reviewActions}
                 onReviewActive={onReviewActive}
                 onToggleAI={onToggleAI}
+                onChooseReference={onChooseReference}
                 onAISettings={onAISettings}
                 settingsRevision={settingsRevision}
                 documentName={current.path.split(/[\\/]/).pop()}
@@ -237,6 +224,7 @@ export function LiveFiles({
                 onInsertionDone={onInsertionDone}
                 onExport={() => setExporting(true)}
                 onFork={() => onFork(current.path, current.draft.text)}
+                onCreateSnippet={onCreateSnippet}
               />
             </>
           )}

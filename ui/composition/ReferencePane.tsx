@@ -9,12 +9,12 @@ import {
   Link,
   Search,
   BookmarkPlus,
-  BookOpen,
   ClipboardList,
   ClipboardPlus,
   CodeXml,
   Copy,
   ExternalLink,
+  Eye,
   FilePenLine,
   FileText,
   GitMerge,
@@ -29,6 +29,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { PathLabel } from "../shared/PathLabel";
 import { RenderedMarkdown } from "../editor/RenderedMarkdown";
+import { ChoiceGrid } from "../shared/ChoiceGrid";
 import { SkillsBrowser } from "../discovery/SkillsBrowser";
 import { SourcePreview } from "../discovery/SourcePreview";
 import {
@@ -661,7 +662,7 @@ export function ReferencePane({
             aria-label={raw ? "View rendered Markdown" : "View Markdown source"}
             onClick={() => setRaw(!raw)}
           >
-            {raw ? <BookOpen size={17} /> : <CodeXml size={17} />}
+            {raw ? <Eye size={17} /> : <CodeXml size={17} />}
           </button>
         )}
         <button
@@ -722,7 +723,7 @@ export function ReferencePane({
                     aria-label="Search references"
                   />
                 </label>
-                <div className="reference-categories">
+                <ChoiceGrid className="reference-categories">
                   {(
                     [
                       [
@@ -767,7 +768,7 @@ export function ReferencePane({
                       </span>
                     </button>
                   ))}
-                </div>
+                </ChoiceGrid>
               </>
             )}
             {showSamples && category === "home" && (

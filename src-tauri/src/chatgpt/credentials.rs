@@ -165,10 +165,14 @@ impl Drop for Lease {
 
 pub fn try_lease(root: &Path, owner: &str) -> Result<Option<Lease>, String> {
     let db = db(root)?;
+    let now = i64::try_from(now()).map_err(|_| "Could not coordinate ChatGPT session refresh.")?;
+    let expires = now
+        .checked_add(300)
+        .ok_or("Could not coordinate ChatGPT session refresh.")?;
     let updated = db
         .execute(
             "UPDATE refresh_lease SET owner=?1,expires=?2 WHERE id=1 AND expires<?3",
-            params![owner, now() + 300, now()],
+            params![owner, expires, now],
         )
         .map_err(|_| "Could not coordinate ChatGPT session refresh.")?;
     Ok((updated == 1).then(|| Lease {

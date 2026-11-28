@@ -21,7 +21,6 @@ import {
   Blocks,
   BookOpen,
   CodeXml,
-  Columns2,
   Copy,
   ExternalLink,
   FileText,
@@ -129,7 +128,7 @@ export function App() {
     });
   }
   const [entries, setEntries] = useState<Entry[]>([]);
-  const [quickOpen, setQuickOpen] = useState(false);
+  const [quickOpen, setQuickOpen] = useState<"open" | "merge">();
   const reviewActive = useRef(false);
   const onReviewActive = useCallback((active: boolean) => {
     reviewActive.current = active;
@@ -163,7 +162,11 @@ export function App() {
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
   const { open, setOpen } = useLibrarySession(setError);
-  const [creating, setCreating] = useState<{ kind: Kind; copy: boolean }>();
+  const [creating, setCreating] = useState<{
+    kind: Kind;
+    copy: boolean;
+    content?: string;
+  }>();
   const [showCreateChoice, setShowCreateChoice] = useState(false);
   const [editingTitle, setEditingTitle] = useState<number>();
   const [titleDraft, setTitleDraft] = useState("");
@@ -351,7 +354,7 @@ export function App() {
         return;
       event.preventDefault();
       event.stopPropagation();
-      setQuickOpen(true);
+      setQuickOpen("open");
     }
     window.addEventListener("keydown", quickOpenShortcut, true);
     return () => window.removeEventListener("keydown", quickOpenShortcut, true);
@@ -466,6 +469,10 @@ export function App() {
     setInsertion(undefined);
   }
 
+  function chooseMergeReference() {
+    setQuickOpen("merge");
+  }
+
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
       if ((event.metaKey || event.ctrlKey) && event.key === ",") {
@@ -507,7 +514,7 @@ export function App() {
     },
   };
 
-  async function showLibraryReference(entry: Entry, destinationPath?: string) {
+  async function loadLibraryReference(entry: Entry, destinationPath?: string) {
     const document = await library.read(entry.id);
     if (destinationPath && samePath(document.path, destinationPath))
       throw new Error("The destination cannot be its own reference.");
@@ -515,14 +522,19 @@ export function App() {
       open?.document.entry.id === entry.id
         ? open.draft.text
         : readDraft(document).text;
-    setReference({
+    const reference = {
       title: entry.name,
       content,
       path: document.source?.path || document.path,
       url: document.source?.url,
       revision: document.source?.revision,
-    });
+    };
     recordAccess(`library:${entry.id}`);
+    return reference;
+  }
+
+  async function showLibraryReference(entry: Entry, destinationPath?: string) {
+    setReference(await loadLibraryReference(entry, destinationPath));
     showReference();
   }
 
@@ -532,14 +544,19 @@ export function App() {
     );
   }
 
-  async function showFileReference(path: string, content?: string) {
+  async function loadFileReference(path: string, content?: string) {
     const text = content === undefined ? await library.readFile(path) : content;
-    setReference({
+    const reference = {
       title: path.split(/[\\/]/).pop() || path,
       content: text,
       path,
-    });
+    };
     recordAccess(`file:${path}`);
+    return reference;
+  }
+
+  async function showFileReference(path: string, content?: string) {
+    setReference(await loadFileReference(path, content));
     showReference();
   }
 
@@ -1309,26 +1326,6 @@ export function App() {
                     <div className="actions">
                       <button
                         className="icon-action"
-                        title={
-                          rendered
-                            ? "View Markdown source (⇧⌘X)"
-                            : "View rendered Markdown (⇧⌘X)"
-                        }
-                        aria-label={
-                          rendered
-                            ? "View Markdown source (⇧⌘X)"
-                            : "View rendered Markdown (⇧⌘X)"
-                        }
-                        onClick={() => setRendered(!rendered)}
-                      >
-                        {rendered ? (
-                          <CodeXml size={18} />
-                        ) : (
-                          <BookOpen size={18} />
-                        )}
-                      </button>
-                      <button
-                        className="icon-action"
                         title="Toggle inspector (⌘I)"
                         aria-label="Toggle inspector (⌘I)"
                         onClick={() =>
@@ -1510,27 +1507,7 @@ export function App() {
                             title="Toggle reference pane (⌃])"
                             onClick={toggleReference}
                           >
-                            <Columns2 size={18} />
-                          </button>
-                          <button
-                            className="icon-action"
-                            aria-label={
-                              rendered
-                                ? "View Markdown source (⇧⌘X)"
-                                : "View rendered Markdown (⇧⌘X)"
-                            }
-                            title={
-                              rendered
-                                ? "View Markdown source (⇧⌘X)"
-                                : "View rendered Markdown (⇧⌘X)"
-                            }
-                            onClick={() => setRendered(!rendered)}
-                          >
-                            {rendered ? (
-                              <CodeXml size={18} />
-                            ) : (
-                              <BookOpen size={18} />
-                            )}
+                            <BookOpen size={18} />
                           </button>
                           <button
                             className="icon-action"
@@ -1573,6 +1550,7 @@ export function App() {
                       reviewActions={reviewActions}
                       onReviewActive={onReviewActive}
                       onToggleAI={toggleAI}
+                      onChooseReference={chooseMergeReference}
                       onAISettings={(section) => setAiSettings(section)}
                       settingsRevision={settingsRevision}
                       documentName={open.document.entry.name}
@@ -1581,6 +1559,16 @@ export function App() {
                       onExport={() => setExportContent(open.draft.text)}
                       onFork={
                         desktop ? () => fork(open.document.entry) : undefined
+                      }
+                      onCreateSnippet={
+                        desktop
+                          ? (content) =>
+                              setCreating({
+                                kind: "snippet",
+                                copy: false,
+                                content,
+                              })
+                          : undefined
                       }
                     />
                   </>
@@ -1632,12 +1620,16 @@ export function App() {
               reviewActions={reviewActions}
               onReviewActive={onReviewActive}
               onToggleAI={toggleAI}
+              onChooseReference={chooseMergeReference}
               onToggleReference={toggleReference}
               onAISettings={(section) => setAiSettings(section)}
               settingsRevision={settingsRevision}
               insertion={insertion}
               onInsertionDone={() => setInsertion(undefined)}
               onReference={openFileReference}
+              onCreateSnippet={(content) =>
+                setCreating({ kind: "snippet", copy: false, content })
+              }
               onFork={(path, content) =>
                 void perform(async () => {
                   const name = path.split(/[\\/]/).pop() || "Document";
@@ -1809,7 +1801,7 @@ export function App() {
               });
               showReference();
             }
-            if (task === "quick-open") setQuickOpen(true);
+            if (task === "quick-open") setQuickOpen("open");
             if (task === "save" && open) void save();
           }}
         />
@@ -1817,6 +1809,7 @@ export function App() {
       {shortcuts && <Shortcuts onClose={() => setShortcuts(false)} />}
       {quickOpen && (
         <QuickOpen
+          referenceOnly={quickOpen === "merge"}
           entries={entries}
           recents={recents}
           access={access}
@@ -1841,7 +1834,13 @@ export function App() {
           }
           destination={tabs.find((tab) => tab.key === activeKey)?.title}
           onClose={(opened, mode) => {
-            setQuickOpen(false);
+            setQuickOpen(undefined);
+            if (opened && quickOpen === "merge" && activeKey)
+              setAiFocusRequest({
+                id: ++aiFocusId.current,
+                documentKey: activeKey,
+                custom: false,
+              });
             if (opened && mode === "editor")
               requestAnimationFrame(() =>
                 requestAnimationFrame(() => {
@@ -1866,20 +1865,26 @@ export function App() {
                 throw new Error(
                   "Choose a different reference and an editable destination.",
                 );
-              if (item.entry)
-                await showLibraryReference(
+              let chosenReference: ReferenceDocument;
+              if (item.entry) {
+                chosenReference = await loadLibraryReference(
                   item.entry,
                   activeKey.startsWith("file:")
                     ? activeKey.slice(5)
                     : undefined,
                 );
-              else if (item.path) {
+              } else if (item.path) {
                 const disk = await library.readFile(item.path);
-                await showFileReference(
+                chosenReference = await loadFileReference(
                   item.path,
                   savedDraft(item.path)?.text ?? disk,
                 );
-              }
+              } else throw new Error("Reference is unavailable.");
+              setReference(chosenReference);
+              if (quickOpen === "merge") {
+                setAiSourceRewrite(undefined);
+                setAiMerge({ ...chosenReference, selected: false });
+              } else showReference();
               if (section === "discover") {
                 setSection(
                   activeKey.startsWith("library:")
@@ -1927,7 +1932,8 @@ export function App() {
           onCreate={(name, copy, templateId) => {
             setCreating(undefined);
             void perform(async () => {
-              let content = copy && open ? open.draft.text : "";
+              let content =
+                creating.content ?? (copy && open ? open.draft.text : "");
               if (templateId !== undefined)
                 content = readDraft(await library.read(templateId)).text;
               const created = await library.create(

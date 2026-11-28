@@ -1,7 +1,7 @@
 use super::credentials::{self, Session};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header, jwk::JwkSet};
-use rand::{RngCore, rngs::OsRng};
+use rand::{TryRng, rngs::SysRng};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -27,10 +27,12 @@ struct TokenResponse {
     scope: String,
 }
 
-fn random() -> String {
+fn random() -> Result<String, String> {
     let mut bytes = [0u8; 32];
-    OsRng.fill_bytes(&mut bytes);
-    URL_SAFE_NO_PAD.encode(bytes)
+    SysRng
+        .try_fill_bytes(&mut bytes)
+        .map_err(|_| "Could not generate secure random values.")?;
+    Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
 fn client() -> Result<reqwest::Client, String> {
@@ -204,9 +206,9 @@ pub async fn sign_in(root: PathBuf, new_account: bool) -> Result<(), String> {
             .map_err(|_| "Could not start sign-in.")?
             .port()
     );
-    let state = random();
-    let nonce = random();
-    let verifier = random();
+    let state = random()?;
+    let nonce = random()?;
+    let verifier = random()?;
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
     let mut url = url::Url::parse(AUTHORIZE).map_err(|_| "Invalid authorization URL.")?;
     url.query_pairs_mut().extend_pairs([

@@ -74,8 +74,9 @@
 
 .cm-editor .cm-gutters {
   border: 0;
-  background: transparent;
-  color: #627483;
+  border-right: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--muted);
 }
 
 .cm-editor .cm-lineNumbers .cm-gutterElement {

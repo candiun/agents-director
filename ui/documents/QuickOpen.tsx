@@ -31,6 +31,7 @@ export function QuickOpen({
   recents,
   access,
   defaultReference,
+  referenceOnly = false,
   canReference,
   destinationKey,
   destinationPath,
@@ -42,6 +43,7 @@ export function QuickOpen({
   recents: string[];
   access: string[];
   defaultReference: boolean;
+  referenceOnly?: boolean;
   canReference: boolean;
   destinationKey?: string;
   destinationPath?: string;
@@ -59,7 +61,9 @@ export function QuickOpen({
   );
   const [query, setQuery] = useState("");
   const [mode, setMode] = useState<Mode>(
-    defaultReference && canReference ? "reference" : "editor",
+    referenceOnly || (defaultReference && canReference)
+      ? "reference"
+      : "editor",
   );
   const [selectedKey, setSelectedKey] = useState("");
   const [error, setError] = useState("");
@@ -144,7 +148,7 @@ export function QuickOpen({
     <dialog
       className="quick-open"
       ref={dialog}
-      aria-label="Quick Open"
+      aria-label={referenceOnly ? "Choose merge reference" : "Quick Open"}
       onCancel={(event) => {
         event.preventDefault();
         if (!busy) onClose(false);
@@ -161,7 +165,10 @@ export function QuickOpen({
           onClose(false);
       }}
       onKeyDown={(event) => {
-        if (event.key === "Tab") {
+        if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+          event.preventDefault();
+          if (!busy) onClose(false);
+        } else if (event.key === "Tab" && !referenceOnly) {
           event.preventDefault();
           if (canReference)
             setMode((previous) =>
@@ -214,32 +221,42 @@ export function QuickOpen({
           }}
         />
       </label>
-      <div className="quick-open-modes" role="group" aria-label="Opening mode">
-        <button
-          aria-pressed={mode === "editor"}
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => {
-            setMode("editor");
-            input.current?.focus();
-          }}
+      {referenceOnly ? (
+        <p className="quick-open-reference">
+          Choose a reference to merge into {destination}.
+        </p>
+      ) : (
+        <div
+          className="quick-open-modes"
+          role="group"
+          aria-label="Opening mode"
         >
-          <FileText size={15} /> Open in editor
-        </button>
-        <button
-          aria-pressed={mode === "reference"}
-          disabled={!canReference}
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => {
-            setMode("reference");
-            input.current?.focus();
-          }}
-        >
-          <PanelRightOpen size={15} /> Open as reference
-        </button>
-        {mode === "reference" && (
-          <span title={destination}>Reference for {destination}</span>
-        )}
-      </div>
+          <button
+            aria-pressed={mode === "editor"}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => {
+              setMode("editor");
+              input.current?.focus();
+            }}
+          >
+            <FileText size={15} /> Open in editor
+          </button>
+          <button
+            aria-pressed={mode === "reference"}
+            disabled={!canReference}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => {
+              setMode("reference");
+              input.current?.focus();
+            }}
+          >
+            <PanelRightOpen size={15} /> Open as reference
+          </button>
+          {mode === "reference" && (
+            <span title={destination}>Reference for {destination}</span>
+          )}
+        </div>
+      )}
       {error && (
         <p className="quick-open-error" role="alert">
           {error}
@@ -281,6 +298,7 @@ export function QuickOpen({
               }
               onMouseDown={(event) => event.preventDefault()}
               onMouseMove={() => setSelectedKey(item.key)}
+              onFocus={() => setSelectedKey(item.key)}
               onClick={() => void activate(item)}
             >
               <span className={`resource-icon ${kind}`}>
@@ -317,11 +335,13 @@ export function QuickOpen({
           Navigate
         </span>
         <span>
-          <kbd>↵</kbd> Open
+          <kbd>↵</kbd> {referenceOnly ? "Choose reference" : "Open"}
         </span>
-        <span>
-          <kbd>Tab</kbd> Switch mode
-        </span>
+        {!referenceOnly && (
+          <span>
+            <kbd>Tab</kbd> Switch mode
+          </span>
+        )}
         <span>
           <kbd>Esc</kbd> Close
         </span>

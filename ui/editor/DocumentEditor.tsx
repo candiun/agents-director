@@ -11,8 +11,11 @@ import type {
   PromptFocusRequest,
 } from "../ai/types";
 import {
+  Blocks,
+  CodeXml,
   Copy,
   Ellipsis,
+  Eye,
   GitBranch,
   Minimize2,
   PanelRight,
@@ -49,6 +52,7 @@ interface Props {
   onInsertionDone?: () => void;
   onExport?: () => void;
   onFork?: () => void;
+  onCreateSnippet?: (content: string) => void;
   frontmatter?: boolean;
   aiOpen?: boolean;
   aiFocusRequest?: PromptFocusRequest;
@@ -61,6 +65,7 @@ interface Props {
   reviewActions?: ReviewActions;
   onReviewActive?: (active: boolean) => void;
   onToggleAI?: () => void;
+  onChooseReference?: () => void;
   onAISettings?: (section: "providers" | "prompts") => void;
   settingsRevision?: number;
 }
@@ -78,6 +83,7 @@ export function DocumentEditor({
   onInsertionDone,
   onExport,
   onFork,
+  onCreateSnippet,
   frontmatter = false,
   aiOpen = false,
   aiFocusRequest,
@@ -90,6 +96,7 @@ export function DocumentEditor({
   reviewActions,
   onReviewActive,
   onToggleAI,
+  onChooseReference,
   onAISettings,
   settingsRevision = 0,
 }: Props) {
@@ -384,6 +391,22 @@ export function DocumentEditor({
               >
                 <Copy size={16} />
               </button>
+              <button
+                className="icon-action"
+                title={
+                  rendered
+                    ? "View Markdown source (⇧⌘X)"
+                    : "View rendered Markdown (⇧⌘X)"
+                }
+                aria-label={
+                  rendered
+                    ? "View Markdown source (⇧⌘X)"
+                    : "View rendered Markdown (⇧⌘X)"
+                }
+                onClick={() => setRendered(!rendered)}
+              >
+                {rendered ? <CodeXml size={16} /> : <Eye size={16} />}
+              </button>
               {(onFork || onExport) && (
                 <button
                   className="icon-action"
@@ -451,7 +474,7 @@ export function DocumentEditor({
             <div
               className="selection-toolbar editor-selection-toolbar"
               role="toolbar"
-              aria-label="AI actions for selected text"
+              aria-label="Actions for selected text"
               style={{ left: selectionMenu.x, top: selectionMenu.y }}
               onMouseDown={(event) => event.preventDefault()}
             >
@@ -476,6 +499,18 @@ export function DocumentEditor({
               >
                 <Pencil size={15} aria-hidden="true" /> Rewrite…
               </button>
+              {onCreateSnippet && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onCreateSnippet(selection.text);
+                    selectionMenuDismissed.current = true;
+                    setSelectionMenu(undefined);
+                  }}
+                >
+                  <Blocks size={15} aria-hidden="true" /> Create snippet
+                </button>
+              )}
             </div>
           )}
           {rendered && !review && (
@@ -523,6 +558,7 @@ export function DocumentEditor({
             onApply={applyReview}
             settingsRevision={settingsRevision}
             onClose={() => onToggleAI?.()}
+            onChooseReference={() => onChooseReference?.()}
             onSettings={(section) => onAISettings?.(section)}
           />
         )}

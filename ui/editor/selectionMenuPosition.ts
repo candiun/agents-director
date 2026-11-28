@@ -9,7 +9,7 @@ export function selectionMenuPosition(
   const top = Math.max(area.top, Math.min(anchor.top, area.bottom));
   const bottom = Math.max(area.top, Math.min(anchor.bottom, area.bottom));
   return {
-    x: Math.max(8, Math.min(anchor.left - area.left - 90, area.width - 370)),
+    x: Math.max(8, Math.min(anchor.left - area.left - 90, area.width - 500)),
     y: top - area.top >= 48 ? top - area.top - 44 : bottom - area.top + 6,
   };
 }

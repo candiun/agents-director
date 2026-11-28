@@ -1,5 +1,6 @@
 import systemPrompt from "../../templates/ai-system-prompt.txt?raw";
 import { useDismissMenu } from "../shared/useDismissMenu";
+import { ChoiceGrid } from "../shared/ChoiceGrid";
 import { AIChangeReview } from "./AIChangeReview";
 import { actionIcons } from "./operationIcons";
 import { useAIRequest } from "./useAIRequest";
@@ -7,11 +8,12 @@ import { library } from "../library";
 import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  ArrowDown,
   ArrowUp,
-  BookOpen,
   ChevronDown,
   Ellipsis,
   FileText,
+  Pencil,
   Sparkles,
   TextSelect,
   Square,
@@ -50,6 +52,7 @@ interface Props {
   sourceRewrite?: ReferenceDocument;
   onApply: (base: string, content: string) => boolean;
   onClose: () => void;
+  onChooseReference: () => void;
   onSettings: (section: "providers" | "prompts") => void;
   onReview: (review: import("./types").EditorReview | undefined) => void;
   reviewActions: ReviewActions;
@@ -69,6 +72,7 @@ export function AIAssistant({
   sourceRewrite,
   onApply,
   onClose,
+  onChooseReference,
   onSettings,
   onReview,
   reviewActions,
@@ -83,12 +87,7 @@ export function AIAssistant({
   const [instruction, setInstruction] = useState("");
   const [includeReference, setIncludeReference] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [operationOpen, setOperationOpen] = useState(false);
   const menuContainer = useDismissMenu(menuOpen && visible, setMenuOpen);
-  const operationContainer = useDismissMenu(
-    operationOpen && visible,
-    setOperationOpen,
-  );
   const [mergeEntire, setMergeEntire] = useState(false);
   const {
     busy,
@@ -442,11 +441,9 @@ ${JSON.stringify(pendingPassages(parts, decisions))}`,
     improve: "Anything specific to improve?",
     reduce: "Optional target or constraints…",
     rewrite: "How should this be rewritten?",
-    merge: "Anything specific to preserve?",
+    merge: "Add any additional information…",
     custom: "What would you like to change?",
   };
-  const Icon = actionIcons[operation];
-
   useEffect(() => {
     onReview(
       visible && proposal
@@ -576,46 +573,109 @@ ${JSON.stringify(pendingPassages(parts, decisions))}`,
             />
           ) : (
             <div className="ai-main">
-              <div className="ai-menu-wrap" ref={operationContainer}>
-                <button
-                  className="ai-operation"
-                  aria-expanded={operationOpen}
-                  onClick={() => setOperationOpen(!operationOpen)}
-                >
-                  <Icon size={16} /> {operations[operation].name}{" "}
-                  <ChevronDown size={15} />
-                </button>
-                {operationOpen && (
-                  <div className="ai-popover" role="menu">
-                    {(Object.keys(actionIcons) as Operation[]).map((action) => {
-                      const ActionIcon = actionIcons[action];
-                      return (
-                        <button
-                          key={action}
-                          role="menuitem"
-                          onClick={() => {
-                            setOperation(action);
-                            setRewriteReference(false);
-                            if (action === "merge") setIncludeReference(true);
-                            setOperationOpen(false);
-                          }}
-                        >
-                          <ActionIcon size={15} /> {operations[action].name}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
+              <ChoiceGrid
+                className="ai-action-grid"
+                role="group"
+                aria-label="AI actions"
+              >
+                {(Object.keys(actionIcons) as Operation[]).map((action) => {
+                  const ActionIcon = actionIcons[action];
+                  return (
+                    <button
+                      key={action}
+                      aria-pressed={operation === action}
+                      onClick={() => {
+                        setOperation(action);
+                        setRewriteReference(false);
+                        if (action === "merge") setIncludeReference(true);
+                        instructionInput.current?.focus();
+                      }}
+                    >
+                      <ActionIcon size={15} /> {operations[action].name}
+                    </button>
+                  );
+                })}
+              </ChoiceGrid>
               {operation === "rewrite" && !selectedText.trim() && (
                 <p className="ai-muted">
                   Select text in the editor to rewrite.
                 </p>
               )}
-              {operation === "merge" && !source?.content.trim() && (
-                <p className="ai-muted">
-                  Open a reference to merge its content.
-                </p>
+              {operation === "merge" && (
+                <div className="ai-merge-setup">
+                  <div className="ai-merge-row">
+                    <span className="ai-merge-label">From</span>
+                    <button
+                      type="button"
+                      className="ai-merge-source"
+                      onClick={onChooseReference}
+                      aria-label={
+                        source
+                          ? `Change reference: ${source.title}`
+                          : "Choose reference"
+                      }
+                    >
+                      <span
+                        className={
+                          source
+                            ? "resource-icon file"
+                            : "resource-icon ai-merge-empty"
+                        }
+                      >
+                        <FileText size={18} aria-hidden="true" />
+                      </span>
+                      <span className="ai-merge-document">
+                        <strong title={source?.title}>
+                          {source?.title || "No reference selected"}
+                        </strong>
+                        <small>
+                          {!source
+                            ? "Choose a file or selection"
+                            : merge?.selected && !mergeEntire
+                              ? "Selected passage"
+                              : "Entire reference"}
+                        </small>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-action"
+                      title={source ? "Change reference" : "Choose reference"}
+                      aria-label={
+                        source ? "Change reference" : "Choose reference"
+                      }
+                      onClick={onChooseReference}
+                    >
+                      <Pencil size={16} aria-hidden="true" />
+                    </button>
+                  </div>
+                  <ArrowDown
+                    className="ai-merge-arrow"
+                    size={17}
+                    aria-hidden="true"
+                  />
+                  <div className="ai-merge-row">
+                    <span className="ai-merge-label">Into</span>
+                    <span className="resource-icon file">
+                      <FileText size={18} aria-hidden="true" />
+                    </span>
+                    <div className="ai-merge-document">
+                      <strong title={name}>{name}</strong>
+                      <small>Current document</small>
+                    </div>
+                  </div>
+                  {merge?.selected && reference && (
+                    <button
+                      type="button"
+                      className="ai-scope"
+                      onClick={() => setMergeEntire(!mergeEntire)}
+                    >
+                      {mergeEntire
+                        ? "Use selected passage"
+                        : "Use entire reference"}
+                    </button>
+                  )}
+                </div>
               )}
               {busy && (
                 <p className="ai-progress" role="status">
@@ -633,7 +693,7 @@ ${JSON.stringify(pendingPassages(parts, decisions))}`,
           <div className="ai-composer">
             {!proposal && (
               <div className="ai-chips">
-                {operation !== "rewrite" && (
+                {operation !== "rewrite" && operation !== "merge" && (
                   <span title={name}>
                     <FileText size={13} /> {name}
                   </span>
@@ -647,22 +707,6 @@ ${JSON.stringify(pendingPassages(parts, decisions))}`,
                     <TextSelect size={13} /> Selection ·{" "}
                     {selectedText.split("\n").length} lines
                   </span>
-                )}
-                {operation === "merge" && source && (
-                  <span title={source.title}>
-                    <BookOpen size={13} /> {source.title} ·{" "}
-                    {merge?.selected && !mergeEntire
-                      ? "Selection"
-                      : "Entire reference"}
-                  </span>
-                )}
-                {operation === "merge" && merge?.selected && reference && (
-                  <button
-                    className="ai-scope"
-                    onClick={() => setMergeEntire(!mergeEntire)}
-                  >
-                    {mergeEntire ? "Use selection" : "Use entire reference"}
-                  </button>
                 )}
                 {inputTokens !== undefined && (
                   <span title="Estimated request tokens">
@@ -686,6 +730,13 @@ ${JSON.stringify(pendingPassages(parts, decisions))}`,
             )}
             <textarea
               ref={instructionInput}
+              aria-label={
+                operation === "merge" && !proposal
+                  ? "Merge instructions (optional)"
+                  : proposal
+                    ? "Refine proposed changes"
+                    : "Instructions"
+              }
               value={instruction}
               onChange={(event) => {
                 generatedInstruction.current = "";
@@ -744,26 +795,40 @@ ${JSON.stringify(pendingPassages(parts, decisions))}`,
                 </button>
               ) : (
                 <button
-                  className="ai-submit"
+                  className={
+                    operation === "merge" && !proposal
+                      ? "ai-submit ai-submit-labeled"
+                      : "ai-submit"
+                  }
                   disabled={proposal ? !refineReady : !ready}
                   title={
                     proposal
                       ? "Refine proposal (⌘ Enter)"
-                      : `${operations[operation].name} (⌘ Enter)`
+                      : operation === "merge"
+                        ? "Preview merge (⌘ Enter)"
+                        : `${operations[operation].name} (⌘ Enter)`
                   }
                   aria-label={
-                    proposal ? "Refine proposal" : operations[operation].name
+                    proposal
+                      ? "Refine proposal"
+                      : operation === "merge"
+                        ? "Preview merge"
+                        : operations[operation].name
                   }
                   onClick={() => void (proposal ? refine() : send())}
                 >
-                  <ArrowUp size={17} />
+                  {operation === "merge" && !proposal ? (
+                    "Preview merge"
+                  ) : (
+                    <ArrowUp size={17} />
+                  )}
                 </button>
               )}
             </div>
           </div>
           <p className="ai-disclosure">
             {provider.id === -1 || !local
-              ? `Remote inference · Content sent to ${provider.name.replace(/\s*\([^)]*@[^)]*\)/g, "")}.`
+              ? `Remote inference · ${operation === "merge" && !proposal ? "Document and reference" : "Content"} sent to ${provider.name.replace(/\s*\([^)]*@[^)]*\)/g, "")}.`
               : `Local inference · ${provider.name}.`}
           </p>
         </div>
