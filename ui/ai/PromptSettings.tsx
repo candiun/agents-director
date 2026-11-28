@@ -1,5 +1,6 @@
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { useEffect, useRef, useState } from "react";
+import { useDismissMenu } from "../shared/useDismissMenu";
 import {
   getPrompt,
   loadPrompts,
@@ -15,6 +16,7 @@ export function PromptSettings({ hidden }: { hidden: boolean }) {
   const [promptsLoaded, setPromptsLoaded] = useState(false);
   const editor = useRef<HTMLTextAreaElement>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const menuContainer = useDismissMenu(menuOpen && !hidden, setMenuOpen);
   const [message, setMessage] = useState("");
   useEffect(() => {
     void loadPrompts()
@@ -112,7 +114,7 @@ export function PromptSettings({ hidden }: { hidden: boolean }) {
             >
               Reset to default
             </button>
-            <div className="ai-menu-wrap">
+            <div className="ai-menu-wrap" ref={menuContainer}>
               <button
                 className="icon-action"
                 title="Prompt actions"

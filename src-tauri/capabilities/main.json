@@ -34,6 +34,7 @@
     "allow-update-recent-files",
     "allow-inspect-export",
     "allow-export-document",
+    "core:path:allow-resolve-directory",
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "core:window:allow-start-dragging",

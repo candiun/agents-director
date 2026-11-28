@@ -1,3 +1,4 @@
+import type { Provider } from "./ai/types";
 import type {
   PopularRange,
   Skill,
@@ -42,6 +43,7 @@ const preview: Document = {
 };
 
 export const library = {
+  providers: () => invoke<Provider[]>("ai_providers"),
   searchSkills: (query: string, offset: number) =>
     invoke<SkillPage>("search_skills", { query, offset }),
   previewSkill: (slug: string) =>

@@ -1,14 +1,30 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { groups, type Proposal } from "./changeGroups";
+import {
+  refinePending,
+  reviewText,
+  type Decision,
+  type ReviewParts,
+} from "./reviewRefinement";
 import { parseProposal, type RequestSnapshot } from "./proposal";
 
 interface SavedSession {
   proposal?: Proposal;
-  accepted: boolean[];
+  decisions: Decision[];
+  parts: ReviewParts;
+  history: ReviewVersion[];
+  requests: string[];
   status: string;
   stream: string;
+}
+
+interface ReviewVersion {
+  proposal: Proposal;
+  parts: ReviewParts;
+  decisions: Decision[];
+  requests: string[];
 }
 
 interface StartRequest {
@@ -16,11 +32,17 @@ interface StartRequest {
   template: string;
   context: Record<string, string>;
   snapshot: RequestSnapshot;
+  instruction?: string;
+  refinement?: ReviewVersion;
+  onSuccess?: () => void;
 }
 
 interface ActiveRequest extends RequestSnapshot {
   id: string;
   text: string;
+  instruction?: string;
+  refinement?: ReviewVersion;
+  onSuccess?: () => void;
 }
 
 const sessions = new Map<string, SavedSession>();
@@ -37,24 +59,49 @@ export function useAIRequest(documentKey: string) {
   const [proposal, setProposal] = useState<Proposal | undefined>(
     () => sessions.get(documentKey)?.proposal,
   );
-  const [accepted, setAccepted] = useState<boolean[]>(
-    () => sessions.get(documentKey)?.accepted ?? [],
+  const [decisions, setDecisions] = useState<Decision[]>(
+    () => sessions.get(documentKey)?.decisions ?? [],
+  );
+  const [parts, setParts] = useState<ReviewParts>(
+    () => sessions.get(documentKey)?.parts ?? [],
+  );
+  const [history, setHistory] = useState<ReviewVersion[]>(
+    () => sessions.get(documentKey)?.history ?? [],
+  );
+  const [requests, setRequests] = useState<string[]>(
+    () => sessions.get(documentKey)?.requests ?? [],
   );
   const request = useRef<ActiveRequest | undefined>(undefined);
-  const session = useRef({ proposal, accepted, status, stream, busy });
-  session.current = { proposal, accepted, status, stream, busy };
-
-  const parts = useMemo(
-    () => (proposal ? groups(proposal.base, proposal.markdown) : []),
-    [proposal],
-  );
+  const session = useRef({
+    proposal,
+    decisions,
+    parts,
+    history,
+    requests,
+    status,
+    stream,
+    busy,
+  });
+  session.current = {
+    proposal,
+    decisions,
+    parts,
+    history,
+    requests,
+    status,
+    stream,
+    busy,
+  };
 
   useEffect(
     () => () => {
       const current = session.current;
       sessions.set(documentKey, {
         proposal: current.proposal,
-        accepted: current.accepted,
+        decisions: current.decisions,
+        parts: current.parts,
+        history: current.history,
+        requests: current.requests,
         status: current.busy
           ? "Generation cancelled when the document was closed."
           : current.status,
@@ -97,12 +144,35 @@ export function useAIRequest(documentKey: string) {
             setStatus("No changes proposed.");
             return;
           }
-          setProposal(result);
-          setAccepted(
-            groups(result.base, result.markdown)
-              .filter((part) => part.change)
-              .map(() => true),
-          );
+          if (current.refinement) {
+            const previous = current.refinement;
+            const revisedParts = refinePending(
+              previous.parts,
+              previous.decisions,
+              result.markdown,
+            );
+            setHistory((items) => [...items, previous]);
+            setParts(revisedParts);
+            setDecisions(previous.decisions);
+            setProposal({
+              ...previous.proposal,
+              markdown: reviewText(revisedParts, previous.decisions),
+              conflicts: result.conflicts,
+            });
+            setRequests([...previous.requests, current.instruction || ""]);
+          } else {
+            const initialParts = groups(result.base, result.markdown);
+            setProposal(result);
+            setParts(initialParts);
+            setDecisions(
+              initialParts.filter((part) => part.change).map(() => "pending"),
+            );
+            setHistory([]);
+            setRequests(
+              current.instruction?.trim() ? [current.instruction] : [],
+            );
+          }
+          current.onSuccess?.();
           setStatus("Review the proposed changes.");
         } catch (reason) {
           setStatus(`The response could not be processed: ${String(reason)}`);
@@ -131,11 +201,21 @@ export function useAIRequest(documentKey: string) {
     template,
     context,
     snapshot,
+    instruction,
+    refinement,
+    onSuccess,
   }: StartRequest) {
     if (request.current) return;
 
     const id = crypto.randomUUID();
-    request.current = { ...snapshot, id, text: "" };
+    request.current = {
+      ...snapshot,
+      id,
+      text: "",
+      instruction,
+      refinement,
+      onSuccess,
+    };
     setStream("");
     setStatus("Generating…");
     setBusy(true);
@@ -171,9 +251,21 @@ export function useAIRequest(documentKey: string) {
     setStatus,
     proposal,
     setProposal,
-    accepted,
-    setAccepted,
+    decisions,
+    setDecisions,
     parts,
+    history,
+    requests,
+    previous: () => {
+      const version = history.at(-1);
+      if (!version) return;
+      setProposal(version.proposal);
+      setParts(version.parts);
+      setDecisions(version.decisions);
+      setRequests(version.requests);
+      setHistory((items) => items.slice(0, -1));
+      setStatus("Restored previous proposal.");
+    },
     start,
     cancel,
   };

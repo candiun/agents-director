@@ -8,6 +8,7 @@ import type {
   EditorReview as EditorReviewState,
   ReviewActions,
   SelectionRequest,
+  PromptFocusRequest,
 } from "../ai/types";
 import {
   Copy,
@@ -50,12 +51,15 @@ interface Props {
   onFork?: () => void;
   frontmatter?: boolean;
   aiOpen?: boolean;
+  aiFocusRequest?: PromptFocusRequest;
+  onAIFocusHandled?: () => void;
   documentName?: string;
   documentKey?: string;
   reference?: ReferenceDocument;
   aiMerge?: ReferenceDocument & { selected: boolean };
   aiSourceRewrite?: ReferenceDocument;
   reviewActions?: ReviewActions;
+  onReviewActive?: (active: boolean) => void;
   onToggleAI?: () => void;
   onAISettings?: (section: "providers" | "prompts") => void;
   settingsRevision?: number;
@@ -76,12 +80,15 @@ export function DocumentEditor({
   onFork,
   frontmatter = false,
   aiOpen = false,
+  aiFocusRequest,
+  onAIFocusHandled,
   documentName = "Document",
   documentKey = documentName,
   reference,
   aiMerge,
   aiSourceRewrite,
   reviewActions,
+  onReviewActive,
   onToggleAI,
   onAISettings,
   settingsRevision = 0,
@@ -108,11 +115,20 @@ export function DocumentEditor({
   const [selectionRequest, setSelectionRequest] = useState<SelectionRequest>();
   const selectionRequestId = useRef(0);
   const [selectionMenu, setSelectionMenu] = useState<MenuPosition>();
+  const selectionMenuDismissed = useRef(false);
   const [review, setReview] = useState<EditorReviewState>();
-  const [reviewLine, setReviewLine] = useState(0);
-  const handleReview = useCallback(
-    (next: EditorReviewState | undefined) => setReview(next),
+  const applyReview = useCallback(
+    (base: string, next: string) =>
+      editor.current?.applyProposal(base, next) ?? false,
     [],
+  );
+  const handleReview = useCallback(
+    (next: EditorReviewState | undefined) => {
+      if (next) setActionsMenu(undefined);
+      setReview(next);
+      onReviewActive?.(!!next);
+    },
+    [onReviewActive],
   );
   const [stats, setStats] = useState<Statistics>();
   // prettier-ignore
@@ -176,13 +192,24 @@ export function DocumentEditor({
       return;
     }
 
-    const frame = window.requestAnimationFrame(() => {
-      const anchor = editor.current?.selectionAnchor();
-      const area = editorArea.current?.getBoundingClientRect();
-      setSelectionMenu(selectionMenuPosition(anchor, area));
-    });
+    selectionMenuDismissed.current = false;
+    let frame = 0;
+    function updatePosition() {
+      if (selectionMenuDismissed.current) return;
+      window.cancelAnimationFrame(frame);
+      frame = window.requestAnimationFrame(() => {
+        const anchor = editor.current?.selectionAnchor();
+        const area = editorArea.current?.getBoundingClientRect();
+        setSelectionMenu(selectionMenuPosition(anchor, area));
+      });
+    }
+    updatePosition();
+    window.addEventListener("scroll", updatePosition, true);
 
-    return () => window.cancelAnimationFrame(frame);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      window.removeEventListener("scroll", updatePosition, true);
+    };
   }, [selection, readOnly, rendered, insertion]);
 
   useEffect(() => {
@@ -194,15 +221,14 @@ export function DocumentEditor({
         editorArea.current?.contains(event.target as Node)
       )
         return;
+      selectionMenuDismissed.current = true;
       setSelectionMenu(undefined);
     }
     window.addEventListener("keydown", dismiss);
     window.addEventListener("pointerdown", dismiss);
-    window.addEventListener("scroll", dismiss, true);
     return () => {
       window.removeEventListener("keydown", dismiss);
       window.removeEventListener("pointerdown", dismiss);
-      window.removeEventListener("scroll", dismiss, true);
     };
   }, [selectionMenu]);
 
@@ -213,6 +239,7 @@ export function DocumentEditor({
       selection: { ...selection },
       base: content,
     });
+    selectionMenuDismissed.current = true;
     setSelectionMenu(undefined);
     if (!aiOpen) onToggleAI?.();
   }
@@ -347,32 +374,34 @@ export function DocumentEditor({
     <>
       <div className="editor-layout">
         <div className="editor-area" ref={editorArea}>
-          <div className="editor-actions">
-            <button
-              className="icon-action"
-              title="Copy document (⇧⌘C)"
-              aria-label="Copy document (⇧⌘C)"
-              onClick={() => void copy()}
-            >
-              <Copy size={16} />
-            </button>
-            {(onFork || onExport) && (
+          {!review && (
+            <div className="editor-actions">
               <button
                 className="icon-action"
-                title="Document actions"
-                aria-label="Document actions"
-                aria-haspopup="menu"
-                aria-expanded={!!actionsMenu}
-                onClick={(event) => {
-                  const rect = event.currentTarget.getBoundingClientRect();
-                  setActionsMenu({ x: rect.right - 160, y: rect.bottom });
-                }}
+                title="Copy document (⇧⌘C)"
+                aria-label="Copy document (⇧⌘C)"
+                onClick={() => void copy()}
               >
-                <Ellipsis size={16} />
+                <Copy size={16} />
               </button>
-            )}
-          </div>
-          {actionsMenu && (
+              {(onFork || onExport) && (
+                <button
+                  className="icon-action"
+                  title="Document actions"
+                  aria-label="Document actions"
+                  aria-haspopup="menu"
+                  aria-expanded={!!actionsMenu}
+                  onClick={(event) => {
+                    const rect = event.currentTarget.getBoundingClientRect();
+                    setActionsMenu({ x: rect.right - 160, y: rect.bottom });
+                  }}
+                >
+                  <Ellipsis size={16} />
+                </button>
+              )}
+            </div>
+          )}
+          {!review && actionsMenu && (
             <TemplateMenu
               name="document"
               x={actionsMenu.x}
@@ -417,7 +446,7 @@ export function DocumentEditor({
               onInsertionDone={onInsertionDone}
             />
           </div>
-          {review && <EditorReview review={review} line={reviewLine} />}
+          {review && <EditorReview review={review} />}
           {selectionMenu && !review && (
             <div
               className="selection-toolbar editor-selection-toolbar"
@@ -435,10 +464,10 @@ export function DocumentEditor({
               </button>
               <button
                 type="button"
-                title="Make concise. Sends the selection to the configured AI provider, which may be remote."
-                onClick={() => requestSelectionAction("concise")}
+                title="Reduce token usage for the document. Sends its content to the configured AI provider, which may be remote."
+                onClick={() => requestSelectionAction("reduce")}
               >
-                <Minimize2 size={15} aria-hidden="true" /> Concise
+                <Minimize2 size={15} aria-hidden="true" /> Reduce token usage
               </button>
               <button
                 type="button"
@@ -481,6 +510,8 @@ export function DocumentEditor({
             documentKey={documentKey}
             visible={aiOpen}
             selectionRequest={selectionRequest}
+            focusRequest={aiFocusRequest}
+            onFocusHandled={onAIFocusHandled}
             name={documentName}
             content={content}
             selection={selection}
@@ -489,10 +520,7 @@ export function DocumentEditor({
             sourceRewrite={aiSourceRewrite}
             reviewActions={reviewActions}
             onReview={handleReview}
-            onApply={(base, next) =>
-              editor.current?.applyProposal(base, next) ?? false
-            }
-            onNavigate={(line) => setReviewLine(line)}
+            onApply={applyReview}
             settingsRevision={settingsRevision}
             onClose={() => onToggleAI?.()}
             onSettings={(section) => onAISettings?.(section)}
@@ -518,7 +546,7 @@ export function DocumentEditor({
           />
         )}
       </div>
-      <footer>
+      <footer className="editor-status">
         <span>Markdown</span>
         <span>
           Ln {selection.line}, Col {selection.column}

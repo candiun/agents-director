@@ -1,4 +1,4 @@
-import type { ReviewActions } from "../ai/types";
+import type { PromptFocusRequest, ReviewActions } from "../ai/types";
 import { draftKey, savedDraft } from "./liveDrafts";
 import { useLiveFileSession, type LiveFilesHandle } from "./useLiveFileSession";
 export type { LiveFilesHandle } from "./useLiveFileSession";
@@ -28,16 +28,20 @@ interface Props {
   onOpened: (path: string, dirty: boolean) => void;
   onRecents: (paths: string[]) => void;
   onDirty: (path: string, dirty: boolean) => void;
+  onSavedAs: (oldPath: string, path: string) => void;
   referenceOpen: boolean;
   insertion?: string;
   onInsertionDone: () => void;
   onReference: (path: string, content?: string) => void;
   onFork: (path: string, content: string) => void;
   aiOpen: boolean;
+  aiFocusRequest?: PromptFocusRequest;
+  onAIFocusHandled: () => void;
   reference?: ReferenceDocument;
   aiMerge?: ReferenceDocument & { selected: boolean };
   aiSourceRewrite?: ReferenceDocument;
   reviewActions: ReviewActions;
+  onReviewActive: (active: boolean) => void;
   onToggleAI: () => void;
   onToggleReference: () => void;
   onAISettings: (section: "providers" | "prompts") => void;
@@ -50,16 +54,20 @@ export function LiveFiles({
   onOpened,
   onRecents,
   onDirty,
+  onSavedAs,
   referenceOpen,
   insertion,
   onInsertionDone,
   onReference,
   onFork,
   aiOpen,
+  aiFocusRequest,
+  onAIFocusHandled,
   reference,
   aiMerge,
   aiSourceRewrite,
   reviewActions,
+  onReviewActive,
   onToggleAI,
   onToggleReference,
   onAISettings,
@@ -75,6 +83,9 @@ export function LiveFiles({
     setMenu,
     exporting,
     setExporting,
+    savingNew,
+    setSavingNew,
+    savedNew,
     exportText,
     setExportText,
     rendered,
@@ -90,6 +101,7 @@ export function LiveFiles({
     onOpened,
     onRecents,
     onDirty,
+    onSavedAs,
   });
 
   return (
@@ -141,7 +153,9 @@ export function LiveFiles({
                   <h1
                     onContextMenu={(event) => showPathMenu(event, current.path)}
                   >
-                    {current.path.split(/[\\/]/).pop() || current.path}
+                    {current.path.startsWith("untitled:")
+                      ? "Untitled"
+                      : current.path.split(/[\\/]/).pop() || current.path}
                   </h1>
                 </div>
                 <div className="actions">
@@ -198,16 +212,20 @@ export function LiveFiles({
                 rendered={rendered}
                 setRendered={setRendered}
                 status={
+                  !current.path.startsWith("untitled:") &&
                   current.draft.base === current.draft.text
                     ? "Saved"
                     : "Unsaved changes"
                 }
                 referenceOpen={referenceOpen}
                 aiOpen={aiOpen}
+                aiFocusRequest={aiFocusRequest}
+                onAIFocusHandled={onAIFocusHandled}
                 reference={reference}
                 aiMerge={aiMerge}
                 aiSourceRewrite={aiSourceRewrite}
                 reviewActions={reviewActions}
+                onReviewActive={onReviewActive}
                 onToggleAI={onToggleAI}
                 onAISettings={onAISettings}
                 settingsRevision={settingsRevision}
@@ -272,6 +290,13 @@ export function LiveFiles({
               },
             },
           ]}
+        />
+      )}
+      {savingNew && current && (
+        <ExportDialog
+          content={current.draft.text}
+          onClose={() => setSavingNew(false)}
+          onSaved={savedNew}
         />
       )}
       {exporting && current && (

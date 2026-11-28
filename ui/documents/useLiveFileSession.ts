@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { ask, open as openDialog } from "@tauri-apps/plugin-dialog";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
   useEffect,
   useImperativeHandle,
@@ -13,7 +14,9 @@ import { reconcileFile, type FileSession as Current } from "./reconciliation";
 
 export interface LiveFilesHandle {
   openFile: () => void;
+  newFile: () => void;
   activate: (path: string) => void;
+  activateChecked: (path: string) => Promise<void>;
   cancelLoad: () => void;
   discardDraft: (path: string) => void;
   openContextMenu: (path: string, x: number, y: number) => void;
@@ -26,6 +29,7 @@ interface Options {
   onOpened: (path: string, dirty: boolean) => void;
   onRecents: (paths: string[]) => void;
   onDirty: (path: string, dirty: boolean) => void;
+  onSavedAs: (oldPath: string, path: string) => void;
 }
 
 export function useLiveFileSession({
@@ -35,18 +39,23 @@ export function useLiveFileSession({
   onOpened,
   onRecents,
   onDirty,
+  onSavedAs,
 }: Options) {
   const [recents, setRecents] = useState(() => paths(recentKey));
+  const recentPaths = useRef(recents);
   const [current, setCurrent] = useState<Current>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [menu, setMenu] = useState<{ path: string; x: number; y: number }>();
   const [exporting, setExporting] = useState(false);
+  const [savingNew, setSavingNew] = useState(false);
   const [exportText, setExportText] = useState<string>();
   const [rendered, setRendered] = useState(false);
   const picking = useRef(false);
   const pickRef = useRef<() => Promise<void>>(async () => {});
-  const loadRef = useRef<(path: string) => Promise<void>>(async () => {});
+  const loadRef = useRef<(path: string, strict?: boolean) => Promise<void>>(
+    async () => {},
+  );
   const loadVersion = useRef(0);
   const discarding = useRef(false);
   useEffect(() => {
@@ -58,21 +67,41 @@ export function useLiveFileSession({
     setMenu({ path: selected, x: event.clientX, y: event.clientY });
   }
 
-  async function load(selected: string) {
+  async function load(selected: string, strict = false) {
     if (current?.path === selected) {
+      if (strict && !selected.startsWith("untitled:"))
+        await invoke<string>("read_live_file", { path: selected });
       onOpened(selected, current.draft.base !== current.draft.text);
       return;
     }
+    if (selected.startsWith("untitled:")) {
+      loadVersion.current++;
+      setBusy(false);
+      setError("");
+      const draft = savedDraft(selected) ?? { base: "", text: "" };
+      setCurrent((previous) => ({
+        path: selected,
+        disk: "",
+        draft,
+        generation: (previous?.generation ?? 0) + 1,
+        unavailable: false,
+      }));
+      onOpened(selected, true);
+      return;
+    }
     const version = ++loadVersion.current;
-    setRendered(false);
+    if (!strict) setRendered(false);
     setBusy(true);
     setError("");
     try {
       const disk = await invoke<string>("read_live_file", { path: selected });
-      if (version !== loadVersion.current) return;
-      const next = recents.includes(selected)
-        ? recents
-        : [selected, ...recents].slice(0, 30);
+      if (version !== loadVersion.current)
+        throw new Error("Opening the file was cancelled.");
+      setRendered(false);
+      const next = recentPaths.current.includes(selected)
+        ? recentPaths.current
+        : [selected, ...recentPaths.current].slice(0, 30);
+      recentPaths.current = next;
       localStorage.setItem(recentKey, JSON.stringify(next));
       setRecents(next);
       const draft = draftFor(selected, disk);
@@ -85,6 +114,7 @@ export function useLiveFileSession({
       }));
       onOpened(selected, draft.base !== draft.text);
     } catch (reason) {
+      if (strict) throw reason;
       if (version !== loadVersion.current) return;
       setError(String(reason));
       const draft = savedDraft(selected);
@@ -133,6 +163,7 @@ export function useLiveFileSession({
     let disposed = false;
     let unlisten: (() => void) | undefined;
     let stopRecent: (() => void) | undefined;
+    let stopDrop: (() => void) | undefined;
     void listen("open-live-file", () => void pickRef.current())
       .then((stop) => {
         if (disposed) stop();
@@ -146,6 +177,22 @@ export function useLiveFileSession({
       .then((stop) => {
         if (disposed) stop();
         else stopRecent = stop;
+      })
+      .catch((reason) => setError(String(reason)));
+    void getCurrentWebview()
+      .onDragDropEvent((event) => {
+        if (event.payload.type !== "drop") return;
+        const paths = event.payload.paths;
+        void (async () => {
+          for (const path of paths) {
+            if (disposed) break;
+            await loadRef.current(path);
+          }
+        })();
+      })
+      .then((stop) => {
+        if (disposed) stop();
+        else stopDrop = stop;
       })
       .catch((reason) => setError(String(reason)));
     function keydown(event: KeyboardEvent) {
@@ -164,13 +211,16 @@ export function useLiveFileSession({
       disposed = true;
       unlisten?.();
       stopRecent?.();
+      stopDrop?.();
       window.removeEventListener("keydown", keydown);
     };
   }, []);
 
   useImperativeHandle(controllerRef, () => ({
     openFile: () => void pickRef.current(),
+    newFile: () => void loadRef.current(`untitled:${crypto.randomUUID()}`),
     activate: (path) => void loadRef.current(path),
+    activateChecked: (path) => loadRef.current(path, true),
     cancelLoad: () => {
       loadVersion.current++;
       setBusy(false);
@@ -188,7 +238,7 @@ export function useLiveFileSession({
   const diskRevision = current?.disk;
 
   useEffect(() => {
-    if (activePath === undefined) return;
+    if (activePath === undefined || activePath.startsWith("untitled:")) return;
     const path = activePath;
     let active = true;
     let checking = false;
@@ -229,7 +279,10 @@ export function useLiveFileSession({
     if (!current) return;
     const draft = { base: current.draft.base, text };
     setCurrent({ ...current, draft });
-    onDirty(current.path, draft.base !== text);
+    onDirty(
+      current.path,
+      current.path.startsWith("untitled:") || draft.base !== text,
+    );
     try {
       if (draft.base === text) localStorage.removeItem(draftKey(current.path));
       else localStorage.setItem(draftKey(current.path), JSON.stringify(draft));
@@ -243,6 +296,10 @@ export function useLiveFileSession({
   async function save() {
     if (!current || current.unavailable || current.disk !== current.draft.base)
       return;
+    if (current.path.startsWith("untitled:")) {
+      setSavingNew(true);
+      return;
+    }
     setBusy(true);
     try {
       await invoke("save_live_file", {
@@ -330,6 +387,29 @@ export function useLiveFileSession({
     setMenu,
     exporting,
     setExporting,
+    savingNew,
+    setSavingNew,
+    savedNew: (path: string) => {
+      if (!current) return;
+      localStorage.removeItem(draftKey(current.path));
+      const text = current.draft.text;
+      setCurrent({
+        ...current,
+        path,
+        disk: text,
+        draft: { base: text, text },
+        generation: current.generation + 1,
+      });
+      const next = [
+        path,
+        ...recentPaths.current.filter((item) => item !== path),
+      ].slice(0, 30);
+      recentPaths.current = next;
+      localStorage.setItem(recentKey, JSON.stringify(next));
+      setRecents(next);
+      onSavedAs(current.path, path);
+      setSavingNew(false);
+    },
     exportText,
     setExportText,
     rendered,

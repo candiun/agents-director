@@ -10,7 +10,12 @@ import {
   syntaxHighlighting,
 } from "@codemirror/language";
 import { Compartment, EditorState, Text } from "@codemirror/state";
-import { EditorView, keymap, lineNumbers } from "@codemirror/view";
+import {
+  drawSelection,
+  EditorView,
+  keymap,
+  lineNumbers,
+} from "@codemirror/view";
 import { useEffect, useImperativeHandle, useRef, type Ref } from "react";
 import { insertionPoints } from "./insertionPoints";
 
@@ -69,15 +74,14 @@ export function MarkdownEditor({
         const view = editor.current;
         if (!view || view.state.selection.main.empty) return null;
         const range = view.state.selection.main;
-        const start = view.coordsAtPos(range.from);
-        const end = view.coordsAtPos(range.to);
-        return start && end
-          ? {
-              left: start.left,
-              top: Math.min(start.top, end.top),
-              bottom: Math.max(start.bottom, end.bottom),
-            }
-          : null;
+        if (range.to < view.viewport.from || range.from > view.viewport.to)
+          return null;
+        const position = Math.max(
+          range.from,
+          view.viewport.from,
+          Math.min(range.head, range.to, view.viewport.to),
+        );
+        return view.coordsAtPos(position);
       },
       goToLine(line) {
         const view = editor.current;
@@ -120,6 +124,7 @@ export function MarkdownEditor({
           EditorState.lineSeparator.of(separator),
           markdown(),
           lineNumbers(),
+          drawSelection(),
           history(),
           keymap.of([...defaultKeymap, ...historyKeymap]),
           syntaxHighlighting(defaultHighlightStyle),

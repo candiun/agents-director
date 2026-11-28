@@ -6,9 +6,10 @@ import { useEffect, useRef, useState } from "react";
 interface Props {
   content: string;
   onClose: () => void;
+  onSaved?: (path: string) => void;
 }
 
-export function ExportDialog({ content, onClose }: Props) {
+export function ExportDialog({ content, onClose, onSaved }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const started = useRef(false);
   const onCloseRef = useRef(onClose);
@@ -60,7 +61,8 @@ export function ExportDialog({ content, onClose }: Props) {
     setError("");
     try {
       await invoke("export_document", { path, expected: existing, content });
-      onClose();
+      if (onSaved) onSaved(path);
+      else onClose();
     } catch (reason) {
       setError(
         `Export failed. Select the destination again to review its current contents. ${String(reason)}`,
@@ -82,7 +84,7 @@ export function ExportDialog({ content, onClose }: Props) {
       }}
       aria-labelledby="export-heading"
     >
-      <h2 id="export-heading">Export document</h2>
+      <h2 id="export-heading">{onSaved ? "Save file" : "Export document"}</h2>
       {busy && <p role="status">Preparing destination…</p>}
       {error && <p role="alert">{error}</p>}
       {path && (
@@ -123,7 +125,7 @@ export function ExportDialog({ content, onClose }: Props) {
             disabled={busy}
             onClick={() => void confirm()}
           >
-            {existing !== null ? "Replace file" : "Export"}
+            {existing !== null ? "Replace file" : onSaved ? "Save" : "Export"}
           </button>
         )}
       </div>

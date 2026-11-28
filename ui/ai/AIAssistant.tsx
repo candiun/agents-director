@@ -1,9 +1,11 @@
 import systemPrompt from "../../templates/ai-system-prompt.txt?raw";
+import { useDismissMenu } from "../shared/useDismissMenu";
 import { AIChangeReview } from "./AIChangeReview";
+import { actionIcons } from "./operationIcons";
 import { useAIRequest } from "./useAIRequest";
 import { library } from "../library";
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowUp,
   BookOpen,
@@ -12,12 +14,7 @@ import {
   FileText,
   Sparkles,
   TextSelect,
-  GitMerge,
-  MessageSquare,
-  Minimize2,
-  Pencil,
   Square,
-  WandSparkles,
   X,
 } from "lucide-react";
 import {
@@ -25,9 +22,16 @@ import {
   loadPrompts,
   operations,
   resolvePrompt,
+  resolveTemplate,
   type Operation,
 } from "./aiPrompts";
-import type { Provider, ReviewActions, SelectionRequest } from "./types";
+import { pendingPassages, reviewText, type Decision } from "./reviewRefinement";
+import type {
+  PromptFocusRequest,
+  Provider,
+  ReviewActions,
+  SelectionRequest,
+} from "./types";
 import type { EditorSelection } from "../editor/MarkdownEditor";
 import type { ReferenceDocument } from "../composition/types";
 import AnalysisWorker from "../editor/documentAnalysis.worker?worker&inline";
@@ -36,6 +40,8 @@ interface Props {
   documentKey: string;
   visible: boolean;
   selectionRequest?: SelectionRequest;
+  focusRequest?: PromptFocusRequest;
+  onFocusHandled?: () => void;
   name: string;
   content: string;
   selection: EditorSelection;
@@ -43,24 +49,18 @@ interface Props {
   merge?: ReferenceDocument & { selected: boolean };
   sourceRewrite?: ReferenceDocument;
   onApply: (base: string, content: string) => boolean;
-  onNavigate: (line: number) => void;
   onClose: () => void;
   onSettings: (section: "providers" | "prompts") => void;
   onReview: (review: import("./types").EditorReview | undefined) => void;
   reviewActions: ReviewActions;
   settingsRevision: number;
 }
-const actionIcons = {
-  improve: WandSparkles,
-  reduce: Minimize2,
-  rewrite: Pencil,
-  merge: GitMerge,
-  custom: MessageSquare,
-};
 export function AIAssistant({
   documentKey,
   visible,
   selectionRequest,
+  focusRequest,
+  onFocusHandled,
   name,
   content,
   selection,
@@ -68,7 +68,6 @@ export function AIAssistant({
   merge,
   sourceRewrite,
   onApply,
-  onNavigate,
   onClose,
   onSettings,
   onReview,
@@ -85,7 +84,11 @@ export function AIAssistant({
   const [includeReference, setIncludeReference] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [operationOpen, setOperationOpen] = useState(false);
-  const [inspectContext, setInspectContext] = useState(false);
+  const menuContainer = useDismissMenu(menuOpen && visible, setMenuOpen);
+  const operationContainer = useDismissMenu(
+    operationOpen && visible,
+    setOperationOpen,
+  );
   const [mergeEntire, setMergeEntire] = useState(false);
   const {
     busy,
@@ -94,9 +97,12 @@ export function AIAssistant({
     setStatus,
     proposal,
     setProposal,
-    accepted,
-    setAccepted,
+    decisions,
+    setDecisions,
     parts,
+    history,
+    requests,
+    previous,
     start,
     cancel,
   } = useAIRequest(documentKey);
@@ -111,10 +117,8 @@ export function AIAssistant({
   const [selectionOverride, setSelectionOverride] =
     useState<SelectionRequest>();
   const handledSelection = useRef<number | undefined>(undefined);
-  const lastRequest = useRef<Parameters<typeof start>[0] | undefined>(
-    undefined,
-  );
   const instructionInput = useRef<HTMLTextAreaElement>(null);
+  const generatedInstruction = useRef("");
   const worker = useRef<Worker | null>(null);
   const provider = providers.find((p) => p.id === providerId);
   const source = mergeEntire && reference ? reference : (merge ?? reference);
@@ -138,20 +142,35 @@ export function AIAssistant({
       return;
 
     handledSelection.current = selectionRequest.id;
-    setOperation("rewrite");
+    setOperation(selectionRequest.action === "reduce" ? "reduce" : "rewrite");
     setRewriteReference(false);
-    setSelectionOverride(selectionRequest);
-    setInstruction(
+    setSelectionOverride(
+      selectionRequest.action === "reduce" ? undefined : selectionRequest,
+    );
+    generatedInstruction.current =
       selectionRequest.action === "improve"
         ? "Improve wording while preserving the meaning."
-        : selectionRequest.action === "concise"
-          ? "Make this concise without losing requirements."
-          : "",
-    );
+        : "";
+    setInstruction(generatedInstruction.current);
     if (selectionRequest.action === "custom") {
       requestAnimationFrame(() => instructionInput.current?.focus());
     }
   }, [selectionRequest]);
+  useEffect(() => {
+    if (!visible || !focusRequest || focusRequest.documentKey !== documentKey)
+      return;
+    if (focusRequest.custom && !proposal) {
+      setOperation("custom");
+      setRewriteReference(false);
+      setSelectionOverride(undefined);
+    }
+    if (!provider) return;
+    const frame = requestAnimationFrame(() => {
+      instructionInput.current?.focus();
+      onFocusHandled?.();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [visible, focusRequest, documentKey, proposal, provider, onFocusHandled]);
   useEffect(() => {
     if (
       !proposal &&
@@ -211,20 +230,11 @@ export function AIAssistant({
     if (proposal)
       worker.current?.postMessage({
         id: 1,
-        content: (() => {
-          let n = 0;
-          return parts
-            .map(
-              (part) =>
-                part.unchanged ??
-                (accepted[n++] ? part.change!.next : part.change!.old),
-            )
-            .join("");
-        })(),
+        content: reviewText(parts, decisions),
         base: proposal.base,
         selected: "",
       });
-  }, [proposal, parts, accepted]);
+  }, [proposal, parts, decisions]);
   function context() {
     const values: Record<string, string> = {
       document: content,
@@ -260,6 +270,12 @@ export function AIAssistant({
         providerId: provider.id,
         template: getPrompt(operation),
         context: context(),
+        instruction:
+          instruction === generatedInstruction.current
+            ? ""
+            : instruction.trim(),
+        onSuccess: () =>
+          setInstruction((value) => (value === instruction ? "" : value)),
         snapshot: {
           base: content,
           operation,
@@ -270,34 +286,112 @@ export function AIAssistant({
               : undefined,
         },
       };
-      lastRequest.current = request;
       await start(request);
     } catch (reason) {
       setStatus(String(reason));
     }
   }
-  function regenerate() {
-    const previous = lastRequest.current;
-    if (!previous) return;
-    const target = previous.snapshot.selection;
-    if (
-      previous.snapshot.operation === "rewrite" &&
-      !previous.snapshot.source &&
-      content.slice(target.start, target.end) !== target.text
-    ) {
-      setStatus("Select the passage again before regenerating.");
+  async function refine() {
+    if (!provider || !proposal || busy || !instruction.trim()) return;
+    if (content !== proposal.destination) {
+      setStatus("The document changed. Start a new proposal before refining.");
       return;
     }
-    const next = {
-      ...previous,
-      context: { ...previous.context },
-      snapshot: { ...previous.snapshot, base: content },
+    const draft = reviewText(parts, decisions);
+    const context = {
+      document: draft,
+      document_name: name,
+      user_instruction: `${instruction}
+
+Only revise the pending passages listed below. Preserve all other text exactly, including accepted and rejected changes. Return the complete document.
+${JSON.stringify(pendingPassages(parts, decisions))}`,
     };
-    if ("document" in next.context) next.context.document = content;
-    lastRequest.current = next;
-    setProposal(undefined);
-    void start(next);
+    try {
+      resolveTemplate("custom", getPrompt("custom"), context);
+      await start({
+        providerId: provider.id,
+        template: getPrompt("custom"),
+        context,
+        snapshot: { base: draft, operation: "custom", selection },
+        instruction: instruction.trim(),
+        refinement: { proposal, parts, decisions, requests },
+        onSuccess: () =>
+          setInstruction((value) => (value === instruction ? "" : value)),
+      });
+    } catch (reason) {
+      setStatus(String(reason));
+    }
   }
+  const decide = useCallback(
+    (index: number, decision: Decision) => {
+      setDecisions((previous) =>
+        previous.map((value, i) => (i === index ? decision : value)),
+      );
+    },
+    [setDecisions],
+  );
+  const decideRemaining = useCallback(
+    (decision: Decision) => {
+      if (
+        decision === "rejected" &&
+        proposal &&
+        (content !== proposal.destination || !decisions.includes("pending"))
+      ) {
+        setProposal(undefined);
+        setStatus("Proposal rejected.");
+        return;
+      }
+      setDecisions((previous) =>
+        previous.map((value) => (value === "pending" ? decision : value)),
+      );
+    },
+    [proposal, content, decisions, setDecisions, setProposal, setStatus],
+  );
+  const finishReview = useCallback(() => {
+    if (
+      !proposal ||
+      content !== proposal.destination ||
+      decisions.includes("pending")
+    )
+      return;
+    const result = reviewText(parts, decisions);
+    if (result === proposal.base) {
+      setProposal(undefined);
+      setStatus("No changes applied.");
+    } else if (proposal.source) {
+      setProposal(undefined);
+      reviewActions.insert(result);
+    } else if (onApply(proposal.base, result)) {
+      setProposal(undefined);
+      setStatus("");
+    } else
+      setStatus(
+        "The document changed. Reject this proposal and generate again.",
+      );
+  }, [
+    proposal,
+    content,
+    decisions,
+    parts,
+    onApply,
+    reviewActions,
+    setProposal,
+    setStatus,
+  ]);
+  const finalizedProposal = useRef<typeof proposal>(undefined);
+  useEffect(() => {
+    if (
+      !proposal ||
+      busy ||
+      !decisions.length ||
+      decisions.includes("pending") ||
+      content !== proposal.destination ||
+      finalizedProposal.current === proposal
+    )
+      return;
+    finalizedProposal.current = proposal;
+    finishReview();
+  }, [proposal, busy, decisions, content, finishReview]);
   const local = (() => {
     try {
       return ["localhost", "127.0.0.1", "[::1]"].includes(
@@ -336,6 +430,14 @@ export function AIAssistant({
     (operation !== "rewrite" || !!selectedText.trim()) &&
     (operation !== "merge" || !!source?.content.trim()) &&
     (operation !== "custom" || !!instruction.trim());
+  const refineReady =
+    !!provider?.model.trim() &&
+    promptsReady &&
+    listening &&
+    !!instruction.trim() &&
+    !!proposal &&
+    decisions.includes("pending") &&
+    content === proposal.destination;
   const placeholders: Record<Operation, string> = {
     improve: "Anything specific to improve?",
     reduce: "Optional target or constraints…",
@@ -347,10 +449,32 @@ export function AIAssistant({
 
   useEffect(() => {
     onReview(
-      visible && proposal ? { proposal, parts, accepted, counts } : undefined,
+      visible && proposal
+        ? {
+            proposal,
+            parts,
+            decisions,
+            counts,
+            onDecision: decide,
+            onRemaining: decideRemaining,
+            stale: content !== proposal.destination,
+            busy,
+          }
+        : undefined,
     );
     return () => onReview(undefined);
-  }, [visible, proposal, parts, accepted, counts, onReview]);
+  }, [
+    visible,
+    proposal,
+    parts,
+    decisions,
+    counts,
+    onReview,
+    decide,
+    decideRemaining,
+    content,
+    busy,
+  ]);
 
   return (
     <section
@@ -363,7 +487,7 @@ export function AIAssistant({
           <Sparkles size={16} /> {proposal ? "Review changes" : "AI Assistant"}
         </strong>
         <div className="ai-header-actions">
-          <div className="ai-menu-wrap">
+          <div className="ai-menu-wrap" ref={menuContainer}>
             <button
               className="icon-action"
               title="AI options"
@@ -419,25 +543,7 @@ export function AIAssistant({
           </button>
         </div>
       </header>
-      {proposal ? (
-        <AIChangeReview
-          proposal={proposal}
-          parts={parts}
-          content={content}
-          counts={counts}
-          accepted={accepted}
-          setAccepted={setAccepted}
-          status={status}
-          setStatus={setStatus}
-          snippetTitle={snippetTitle}
-          setSnippetTitle={setSnippetTitle}
-          setProposal={setProposal}
-          onApply={onApply}
-          onNavigate={onNavigate}
-          reviewActions={reviewActions}
-          onRegenerate={lastRequest.current ? regenerate : undefined}
-        />
-      ) : !provider ? (
+      {!provider ? (
         <div className="ai-content">
           <p role="status">
             {!providersLoaded
@@ -450,110 +556,123 @@ export function AIAssistant({
         </div>
       ) : (
         <div className="ai-workspace">
-          <div className="ai-main">
-            <div className="ai-menu-wrap">
-              <button
-                className="ai-operation"
-                aria-expanded={operationOpen}
-                onClick={() => setOperationOpen(!operationOpen)}
-              >
-                <Icon size={16} /> {operations[operation].name}{" "}
-                <ChevronDown size={15} />
-              </button>
-              {operationOpen && (
-                <div className="ai-popover" role="menu">
-                  {(Object.keys(actionIcons) as Operation[]).map((action) => {
-                    const ActionIcon = actionIcons[action];
-                    return (
-                      <button
-                        key={action}
-                        role="menuitem"
-                        onClick={() => {
-                          setOperation(action);
-                          setRewriteReference(false);
-                          if (action === "merge") setIncludeReference(true);
-                          setOperationOpen(false);
-                        }}
-                      >
-                        <ActionIcon size={15} /> {operations[action].name}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-            {operation === "rewrite" && !selectedText.trim() && (
-              <p className="ai-muted">Select text in the editor to rewrite.</p>
-            )}
-            {operation === "merge" && !source?.content.trim() && (
-              <p className="ai-muted">Open a reference to merge its content.</p>
-            )}
-            {busy && (
-              <p className="ai-progress" role="status">
-                <span className="ai-spinner" />
-                {operations[operation].name}…
-              </p>
-            )}
-            {!busy && status && (
-              <p role="status" className="ai-muted">
-                {status}
-              </p>
-            )}
-          </div>
-          <div className="ai-composer">
-            <div className="ai-chips">
-              {operation !== "rewrite" && (
-                <span title={name}>
-                  <FileText size={13} /> {name}
-                </span>
-              )}
-              {operation === "rewrite" && selectedText && (
-                <span
-                  title={
-                    rewriteReference ? sourceRewrite?.title : "Selected text"
-                  }
-                >
-                  <TextSelect size={13} /> Selection ·{" "}
-                  {selectedText.split("\n").length} lines
-                </span>
-              )}
-              {operation === "merge" && source && (
-                <span title={source.title}>
-                  <BookOpen size={13} /> {source.title} ·{" "}
-                  {merge?.selected && !mergeEntire
-                    ? "Selection"
-                    : "Entire reference"}
-                </span>
-              )}
-              {operation === "merge" && merge?.selected && reference && (
+          {proposal ? (
+            <AIChangeReview
+              proposal={proposal}
+              parts={parts}
+              decisions={decisions}
+              counts={counts}
+              requests={requests}
+              history={history}
+              status={status}
+              snippetTitle={snippetTitle}
+              setSnippetTitle={setSnippetTitle}
+              stale={content !== proposal.destination}
+              busy={busy}
+              canReturn={history.length > 0}
+              onPrevious={previous}
+              setStatus={setStatus}
+              reviewActions={reviewActions}
+            />
+          ) : (
+            <div className="ai-main">
+              <div className="ai-menu-wrap" ref={operationContainer}>
                 <button
-                  className="ai-scope"
-                  onClick={() => setMergeEntire(!mergeEntire)}
+                  className="ai-operation"
+                  aria-expanded={operationOpen}
+                  onClick={() => setOperationOpen(!operationOpen)}
                 >
-                  {mergeEntire ? "Use selection" : "Use entire reference"}
+                  <Icon size={16} /> {operations[operation].name}{" "}
+                  <ChevronDown size={15} />
                 </button>
+                {operationOpen && (
+                  <div className="ai-popover" role="menu">
+                    {(Object.keys(actionIcons) as Operation[]).map((action) => {
+                      const ActionIcon = actionIcons[action];
+                      return (
+                        <button
+                          key={action}
+                          role="menuitem"
+                          onClick={() => {
+                            setOperation(action);
+                            setRewriteReference(false);
+                            if (action === "merge") setIncludeReference(true);
+                            setOperationOpen(false);
+                          }}
+                        >
+                          <ActionIcon size={15} /> {operations[action].name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+              {operation === "rewrite" && !selectedText.trim() && (
+                <p className="ai-muted">
+                  Select text in the editor to rewrite.
+                </p>
               )}
-              <button
-                className="ai-scope"
-                aria-expanded={inspectContext}
-                onClick={() => setInspectContext(!inspectContext)}
-              >
-                {inspectContext ? "Hide context" : "Inspect context"}
-              </button>
-              {inputTokens !== undefined && (
-                <span title="Estimated request tokens">
-                  ~{inputTokens.toLocaleString()} tokens
-                </span>
+              {operation === "merge" && !source?.content.trim() && (
+                <p className="ai-muted">
+                  Open a reference to merge its content.
+                </p>
+              )}
+              {busy && (
+                <p className="ai-progress" role="status">
+                  <span className="ai-spinner" />
+                  {operations[operation].name}…
+                </p>
+              )}
+              {!busy && status && (
+                <p role="status" className="ai-muted">
+                  {status}
+                </p>
               )}
             </div>
-            {inspectContext && (
-              <div className="ai-context-preview">
-                <pre>{operation === "rewrite" ? selectedText : content}</pre>
-                {operation === "merge" && source && <pre>{source.content}</pre>}
+          )}
+          <div className="ai-composer">
+            {!proposal && (
+              <div className="ai-chips">
+                {operation !== "rewrite" && (
+                  <span title={name}>
+                    <FileText size={13} /> {name}
+                  </span>
+                )}
+                {operation === "rewrite" && selectedText && (
+                  <span
+                    title={
+                      rewriteReference ? sourceRewrite?.title : "Selected text"
+                    }
+                  >
+                    <TextSelect size={13} /> Selection ·{" "}
+                    {selectedText.split("\n").length} lines
+                  </span>
+                )}
+                {operation === "merge" && source && (
+                  <span title={source.title}>
+                    <BookOpen size={13} /> {source.title} ·{" "}
+                    {merge?.selected && !mergeEntire
+                      ? "Selection"
+                      : "Entire reference"}
+                  </span>
+                )}
+                {operation === "merge" && merge?.selected && reference && (
+                  <button
+                    className="ai-scope"
+                    onClick={() => setMergeEntire(!mergeEntire)}
+                  >
+                    {mergeEntire ? "Use selection" : "Use entire reference"}
+                  </button>
+                )}
+                {inputTokens !== undefined && (
+                  <span title="Estimated request tokens">
+                    ~{inputTokens.toLocaleString()} tokens
+                  </span>
+                )}
               </div>
             )}
-            {operation === "reduce" && (
-              <label className="ai-target">
+            {!proposal && operation === "reduce" && (
+              <label className="ai-target" hidden>
                 Target tokens{" "}
                 <input
                   aria-label="Target tokens (optional)"
@@ -569,20 +688,25 @@ export function AIAssistant({
               ref={instructionInput}
               value={instruction}
               onChange={(event) => {
+                generatedInstruction.current = "";
                 setInstruction(event.target.value);
                 event.currentTarget.style.height = "auto";
                 event.currentTarget.style.height = `${Math.min(event.currentTarget.scrollHeight, 150)}px`;
               }}
-              placeholder={placeholders[operation]}
+              placeholder={
+                proposal
+                  ? "Refine the proposed changes…"
+                  : placeholders[operation]
+              }
               onKeyDown={(event) => {
                 if (
                   (event.metaKey || event.ctrlKey) &&
                   event.key === "Enter" &&
-                  ready &&
+                  (proposal ? refineReady : ready) &&
                   !busy
                 ) {
                   event.preventDefault();
-                  void send();
+                  void (proposal ? refine() : send());
                 }
               }}
             />
@@ -592,6 +716,10 @@ export function AIAssistant({
                 title={provider.name + " · " + provider.model}
               >
                 <span className="sr-only">Provider and model</span>
+                <span className="ai-provider-short" aria-hidden="true">
+                  {provider.name.replace(/\s*\([^)]*@[^)]*\)/g, "")}{" "}
+                  <ChevronDown size={13} />
+                </span>
                 <select
                   value={providerId ?? ""}
                   onChange={(event) =>
@@ -617,10 +745,16 @@ export function AIAssistant({
               ) : (
                 <button
                   className="ai-submit"
-                  disabled={!ready}
-                  title={`${operations[operation].name} (⌘ Enter)`}
-                  aria-label={operations[operation].name}
-                  onClick={() => void send()}
+                  disabled={proposal ? !refineReady : !ready}
+                  title={
+                    proposal
+                      ? "Refine proposal (⌘ Enter)"
+                      : `${operations[operation].name} (⌘ Enter)`
+                  }
+                  aria-label={
+                    proposal ? "Refine proposal" : operations[operation].name
+                  }
+                  onClick={() => void (proposal ? refine() : send())}
                 >
                   <ArrowUp size={17} />
                 </button>
@@ -629,7 +763,7 @@ export function AIAssistant({
           </div>
           <p className="ai-disclosure">
             {provider.id === -1 || !local
-              ? `Remote inference · Content is sent to ${provider.name}.`
+              ? `Remote inference · Content sent to ${provider.name.replace(/\s*\([^)]*@[^)]*\)/g, "")}.`
               : `Local inference · ${provider.name}.`}
           </p>
         </div>

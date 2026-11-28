@@ -3,7 +3,11 @@ import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import {
   ArrowLeft,
   ArrowLeftToLine,
-  Blocks,
+  ArrowRight,
+  ChevronDown,
+  FolderOpen,
+  Link,
+  Search,
   BookmarkPlus,
   BookOpen,
   ClipboardList,
@@ -18,10 +22,12 @@ import {
   GripVertical,
   Library,
   Sparkles,
+  Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { PathLabel } from "../shared/PathLabel";
 import { RenderedMarkdown } from "../editor/RenderedMarkdown";
 import { SkillsBrowser } from "../discovery/SkillsBrowser";
 import { SourcePreview } from "../discovery/SourcePreview";
@@ -46,7 +52,13 @@ export type { Clipping, ReferenceDocument } from "./types";
 interface Props {
   entries: Entry[];
   recents: string[];
+  activeLibrary?: { id: number; content: string };
   reference?: ReferenceDocument;
+  scratchpad: string;
+  setScratchpad: (content: string) => void;
+  destination?: string;
+  settingsRevision: number;
+  active: boolean;
   setReference: (document?: ReferenceDocument) => void;
   onInsert: (content: string) => void;
   onCancelInsert: () => void;
@@ -61,7 +73,13 @@ interface Props {
 export function ReferencePane({
   entries,
   recents,
+  activeLibrary,
   reference,
+  scratchpad,
+  setScratchpad,
+  destination,
+  settingsRevision,
+  active,
   setReference,
   onInsert,
   onCancelInsert,
@@ -73,12 +91,80 @@ export function ReferencePane({
   clippings,
   setClippings,
 }: Props) {
-  const [category, setCategory] = useState<
-    "skills" | "blueprint" | "snippet" | "file" | "github" | "custom"
-  >("skills");
-  const [customText, setCustomText] = useState("");
+  const [category, setCategory] = useState<"home" | "skills" | "library">(
+    "home",
+  );
+  const [query, setQuery] = useState("");
+  const [remoteRecents, setRemoteRecents] = useState<ReferenceDocument[]>([]);
+  useEffect(() => {
+    function update() {
+      try {
+        const stored: unknown = JSON.parse(
+          localStorage.getItem("agents-director.reference-remotes.v1") || "[]",
+        );
+        setRemoteRecents(
+          Array.isArray(stored)
+            ? stored.filter(
+                (item): item is ReferenceDocument =>
+                  item &&
+                  typeof item.title === "string" &&
+                  typeof item.content === "string" &&
+                  typeof item.url === "string",
+              )
+            : [],
+        );
+      } catch {
+        setRemoteRecents([]);
+      }
+    }
+    update();
+    window.addEventListener("reference-remotes-changed", update);
+    return () =>
+      window.removeEventListener("reference-remotes-changed", update);
+  }, []);
+  const [providerStatus, setProviderStatus] = useState<
+    "loading" | "available" | "unavailable" | "error"
+  >("loading");
   const [customStats, setCustomStats] = useState({ words: 0, tokens: 0 });
   const analysisWorker = useRef<Worker | null>(null);
+  const [resourceStats, setResourceStats] = useState<
+    Record<string, { content: string; tokens: number }>
+  >({});
+  const requestedStats = useRef(new Map<string, string>());
+  const pendingStats = useRef(
+    new Map<number, { key: string; content: string }>(),
+  );
+  const nextStatsId = useRef(2);
+  const activeLibraryId = activeLibrary?.id;
+  const activeLibraryContent = activeLibrary?.content;
+  const statResources = useMemo(
+    () => [
+      ...(activeLibraryId !== undefined && activeLibraryContent !== undefined
+        ? [
+            {
+              key: `library:${activeLibraryId}`,
+              content: activeLibraryContent,
+            },
+          ]
+        : []),
+      ...remoteRecents
+        .filter((item) => item.url)
+        .map((item) => ({
+          key: `remote:${item.url}:${item.path || ""}:${item.revision || ""}`,
+          content: item.content,
+        })),
+    ],
+    [activeLibraryId, activeLibraryContent, remoteRecents],
+  );
+  function tokenFor(key: string, content?: string) {
+    const stats = resourceStats[key];
+    return content !== undefined && stats?.content === content ? (
+      <span className="reference-tokens">
+        ~{stats.tokens.toLocaleString()} tok
+      </span>
+    ) : null;
+  }
+
   const [raw, setRaw] = useState(false);
   const [selected, setSelected] = useState<{
     content: string;
@@ -95,7 +181,8 @@ export function ReferencePane({
   const [error, setError] = useState("");
   const [snippetError, setSnippetError] = useState("");
   const [sourceDialog, setSourceDialog] = useState(false);
-  const [showMarketplace, setShowMarketplace] = useState(true);
+  const [fileChoice, setFileChoice] = useState(false);
+  const [showMarketplace, setShowMarketplace] = useState(false);
   const [showClippings, setShowClippings] = useState(false);
   const [dragPreview, setDragPreview] = useState<{
     x: number;
@@ -104,6 +191,7 @@ export function ReferencePane({
   }>();
   const textarea = useRef<HTMLTextAreaElement>(null);
   const snippetDialog = useRef<HTMLDialogElement>(null);
+  const fileChoiceDialog = useRef<HTMLDialogElement>(null);
   const drag = useRef<{
     x: number;
     y: number;
@@ -116,6 +204,36 @@ export function ReferencePane({
     return referenceParts(reference.content);
   }, [reference]);
   useEffect(() => {
+    if (!reference?.custom) return;
+    let cancelled = false;
+    void library
+      .providers()
+      .then((providers) => {
+        if (!cancelled)
+          setProviderStatus(
+            providers.some((provider) => provider.model.trim())
+              ? "available"
+              : "unavailable",
+          );
+      })
+      .catch(() => {
+        if (!cancelled) setProviderStatus("error");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [reference?.custom, settingsRevision]);
+  useEffect(() => {
+    if (reference?.custom && active && !showClippings)
+      textarea.current?.focus();
+  }, [reference?.custom, active, showClippings]);
+  useLayoutEffect(() => {
+    const input = textarea.current;
+    if (!reference?.custom || !input) return;
+    input.style.height = "auto";
+    input.style.height = `${input.scrollHeight}px`;
+  }, [reference?.custom, reference?.content]);
+  useEffect(() => {
     setRaw(false);
     setSelected(undefined);
     setError("");
@@ -124,13 +242,30 @@ export function ReferencePane({
     if (snippetOpen) snippetDialog.current?.showModal();
   }, [snippetOpen]);
   useEffect(() => {
+    if (fileChoice) fileChoiceDialog.current?.showModal();
+  }, [fileChoice]);
+  useEffect(() => {
     const worker = new AnalysisWorker();
     analysisWorker.current = worker;
-    worker.onmessage = (event) =>
-      setCustomStats({
-        words: event.data.stats.words,
-        tokens: event.data.stats.tokens,
-      });
+    worker.onmessage = (event) => {
+      if (event.data.id === 1) {
+        setCustomStats({
+          words: event.data.stats.words,
+          tokens: event.data.stats.tokens,
+        });
+        return;
+      }
+      const pending = pendingStats.current.get(event.data.id);
+      if (!pending) return;
+      pendingStats.current.delete(event.data.id);
+      setResourceStats((previous) => ({
+        ...previous,
+        [pending.key]: {
+          content: pending.content,
+          tokens: event.data.stats.tokens,
+        },
+      }));
+    };
     return () => {
       analysisWorker.current = null;
       worker.terminate();
@@ -141,14 +276,31 @@ export function ReferencePane({
       () =>
         analysisWorker.current?.postMessage({
           id: 1,
-          content: customText,
+          content: scratchpad,
           base: "",
           selected: "",
         }),
       250,
     );
     return () => window.clearTimeout(timer);
-  }, [customText]);
+  }, [scratchpad]);
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      for (const item of statResources) {
+        if (requestedStats.current.get(item.key) === item.content) continue;
+        requestedStats.current.set(item.key, item.content);
+        const id = nextStatsId.current++;
+        pendingStats.current.set(id, item);
+        analysisWorker.current?.postMessage({
+          id,
+          content: item.content,
+          base: "",
+          selected: "",
+        });
+      }
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [statResources]);
   useEffect(() => {
     function escape(event: KeyboardEvent) {
       if (event.key !== "Escape") return;
@@ -253,9 +405,15 @@ export function ReferencePane({
         </button>
         <button
           className="icon-action"
-          title="Merge with AI"
+          title={
+            reference?.custom && providerStatus !== "available"
+              ? "Configure an AI provider with a model in Settings to merge."
+              : "Merge with AI"
+          }
           aria-label="Merge with AI"
-          disabled={!canInsert}
+          disabled={
+            !canInsert || (reference?.custom && providerStatus !== "available")
+          }
           onClick={() =>
             onMerge({ ...reference, title, content, selected: true })
           }
@@ -314,30 +472,108 @@ export function ReferencePane({
       setError(String(reason));
     }
   }
+  function resourceHandle(
+    title: string,
+    read: () => Promise<ReferenceDocument>,
+  ) {
+    return (
+      <button
+        className="resource-drag icon-action"
+        title="Drag to insert into destination"
+        aria-label={`Drag ${title} into destination`}
+        disabled={!canInsert}
+        onPointerDown={(event) => {
+          if (event.button !== 0) return;
+          drag.current = {
+            x: event.clientX,
+            y: event.clientY,
+            started: false,
+            target: undefined,
+          };
+          event.currentTarget.setPointerCapture(event.pointerId);
+        }}
+        onPointerMove={(event) => {
+          const state = drag.current;
+          if (!state) return;
+          if (
+            !state.started &&
+            Math.hypot(event.clientX - state.x, event.clientY - state.y) >= 5
+          ) {
+            state.started = true;
+            void read()
+              .then((document) => {
+                if (drag.current === state) {
+                  onInsert(document.content);
+                  requestAnimationFrame(() => {
+                    if (drag.current === state) dragTarget(state.x, state.y);
+                  });
+                }
+              })
+              .catch((reason) => setError(String(reason)));
+          }
+          if (state.started) {
+            state.x = event.clientX;
+            state.y = event.clientY;
+            dragTarget(event.clientX, event.clientY);
+            setDragPreview({ x: event.clientX, y: event.clientY, title });
+          }
+        }}
+        onPointerUp={(event) => {
+          const state = drag.current;
+          if (!state) return;
+          if (state.started) {
+            dragTarget(event.clientX, event.clientY);
+            state.target?.insert();
+            state.target?.element.classList.remove("drag-over");
+            onCancelInsert();
+          }
+          drag.current = null;
+          setDragPreview(undefined);
+        }}
+        onPointerCancel={() => {
+          drag.current?.target?.element.classList.remove("drag-over");
+          drag.current = null;
+          onCancelInsert();
+          setDragPreview(undefined);
+        }}
+      >
+        <GripVertical size={17} />
+      </button>
+    );
+  }
   return (
     <section className="reference-pane" aria-label="Reference pane">
       <header className="reference-head">
-        {(reference || showClippings) && (
+        {(reference || showClippings || category !== "home") && (
           <button
             className="icon-action"
             title="Back"
             aria-label="Back"
             onClick={() => {
               if (showClippings) setShowClippings(false);
-              else setReference(undefined);
+              else if (reference) setReference(undefined);
+              else setCategory("home");
             }}
           >
             <ArrowLeft size={17} />
           </button>
+        )}
+        {!showClippings && reference?.custom && (
+          <span className="resource-icon skill scratchpad-icon">
+            <FilePenLine size={18} />
+          </span>
         )}
         <strong
           title={[reference?.path || reference?.url, reference?.revision]
             .filter(Boolean)
             .join(" · ")}
         >
-          {showClippings ? "Clippings" : reference?.title || "Add from source"}
+          {showClippings
+            ? "Clippings"
+            : reference?.title ||
+              (category === "library" ? "Library" : "Add reference")}
         </strong>
-        {!showClippings && reference && (
+        {!showClippings && reference && !reference.custom && (
           <button
             className="icon-action"
             title="Save entire document as snippet"
@@ -354,7 +590,7 @@ export function ReferencePane({
             <BookmarkPlus size={17} />
           </button>
         )}
-        {!showClippings && reference && (
+        {!showClippings && reference && !reference.custom && (
           <button
             className="icon-action"
             title={
@@ -450,38 +686,227 @@ export function ReferencePane({
         />
       )}
       <div className="reference-browser" hidden={!!reference || showClippings}>
-        <div className="reference-categories">
-          {(
-            [
-              ["skills", Globe, "Skills marketplace"],
-              ["blueprint", Library, "Blueprints"],
-              ["snippet", Blocks, "Snippets"],
-              ["file", FileText, "Files"],
-              ["github", Globe, "GitHub"],
-              ["custom", FilePenLine, "Custom text"],
-            ] as const
-          ).map(([value, Icon, label]) => (
-            <button
-              key={value}
-              className="icon-action"
-              title={label}
-              aria-label={label}
-              aria-pressed={category === value}
-              onClick={() => {
-                setCategory(value);
-                if (value === "skills") setShowMarketplace(true);
-                if (value === "custom")
-                  setReference({
-                    title: "Custom Text",
-                    content: customText,
-                    custom: true,
-                  });
-              }}
-            >
-              <Icon size={18} />
-            </button>
-          ))}
-        </div>
+        {(category === "home" || category === "library") && (
+          <>
+            {category === "home" && (
+              <>
+                <label className="reference-search">
+                  <Search size={18} />
+                  <input
+                    value={query}
+                    onChange={(event) => setQuery(event.target.value)}
+                    placeholder="Find a reference…"
+                    aria-label="Search references"
+                  />
+                </label>
+                <div className="reference-categories">
+                  {(
+                    [
+                      [
+                        Globe,
+                        "Browse skills",
+                        "Marketplace",
+                        () => {
+                          setShowMarketplace(true);
+                          setCategory("skills");
+                        },
+                      ],
+                      [
+                        FilePenLine,
+                        "Write an idea",
+                        "Scratchpad",
+                        () =>
+                          setReference({
+                            title: "Scratchpad",
+                            content: scratchpad,
+                            custom: true,
+                          }),
+                      ],
+                      [
+                        Library,
+                        "Library",
+                        "Blueprints & snippets",
+                        () => setCategory("library"),
+                      ],
+                      [
+                        FolderOpen,
+                        "Open file",
+                        "Local file or URL",
+                        () => setFileChoice(true),
+                      ],
+                    ] as const
+                  ).map(([Icon, title, description, action]) => (
+                    <button key={title} onClick={action}>
+                      <Icon size={23} />
+                      <span>
+                        <strong>{title}</strong>
+                        <small>{description}</small>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+            <details className="reference-group" id="reference-library" open>
+              <summary hidden={category === "library"}>
+                <ChevronDown size={16} />
+                <strong>Library</strong>
+                <span>{entries.length}</span>
+                {entries.filter((entry) =>
+                  entry.name.toLowerCase().includes(query.toLowerCase()),
+                ).length > 5 && (
+                  <button
+                    onClick={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setCategory("library");
+                    }}
+                  >
+                    View all <ArrowRight size={15} />
+                  </button>
+                )}
+              </summary>
+              <div className="reference-list">
+                {entries
+                  .filter(
+                    (entry) =>
+                      category === "library" ||
+                      entry.name.toLowerCase().includes(query.toLowerCase()),
+                  )
+                  .slice(0, category === "library" ? undefined : 5)
+                  .map((entry) => {
+                    const read = async () => {
+                      const document = await library.read(entry.id);
+                      return {
+                        title: entry.name,
+                        content: readDraft(document).text,
+                        url: document.source?.url,
+                        path: document.source?.path || document.path,
+                        revision: document.source?.revision,
+                      };
+                    };
+                    const Icon = entry.kind === "snippet" ? CodeXml : Library;
+                    return (
+                      <div className="reference-row" key={entry.id}>
+                        {resourceHandle(entry.name, read)}
+                        <span
+                          className={`resource-icon ${entry.kind === "snippet" ? "snippet" : "blueprint"}`}
+                        >
+                          <Icon size={19} />
+                        </span>
+                        <button
+                          className="reference-row-open"
+                          onClick={() =>
+                            void read()
+                              .then(setReference)
+                              .catch((reason) => setError(String(reason)))
+                          }
+                        >
+                          <span>
+                            <strong>{entry.name}</strong>
+                            <small>
+                              {entry.kind === "snippet"
+                                ? "Snippet"
+                                : "Blueprint"}
+                            </small>
+                          </span>
+                          {tokenFor(
+                            `library:${entry.id}`,
+                            activeLibrary?.id === entry.id
+                              ? activeLibrary?.content
+                              : undefined,
+                          )}
+                          <ArrowRight size={16} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                {!entries.length && <p>No library items yet.</p>}
+              </div>
+            </details>
+            {category === "home" && (
+              <details className="reference-group" open>
+                <summary>
+                  <ChevronDown size={16} />
+                  <strong>Recent files</strong>
+                  <span>{recents.length + remoteRecents.length}</span>
+                </summary>
+                <div className="reference-list">
+                  {[
+                    ...recents.map((path) => ({
+                      title: path.split(/[\\/]/).pop() || path,
+                      path,
+                    })),
+                    ...remoteRecents,
+                  ]
+                    .filter((item) =>
+                      `${item.title} ${item.path || ""} ${"url" in item ? item.url || "" : ""}`
+                        .toLowerCase()
+                        .includes(query.toLowerCase()),
+                    )
+                    .map((item) => {
+                      const remote = "url" in item && item.url;
+                      const read = async (): Promise<ReferenceDocument> =>
+                        remote
+                          ? (item as ReferenceDocument)
+                          : {
+                              ...item,
+                              content: await library.readFile(item.path!),
+                            };
+                      return (
+                        <div
+                          className="reference-row"
+                          key={
+                            remote
+                              ? `${remote}:${item.path || ""}:${"revision" in item ? item.revision || "" : ""}`
+                              : item.path
+                          }
+                        >
+                          {resourceHandle(item.title, read)}
+                          <span
+                            className={`resource-icon ${remote ? "remote" : "file"}`}
+                          >
+                            {remote ? (
+                              <Link size={19} />
+                            ) : (
+                              <FileText size={19} />
+                            )}
+                          </span>
+                          <button
+                            className="reference-row-open"
+                            onClick={() =>
+                              void read()
+                                .then(setReference)
+                                .catch((reason) => setError(String(reason)))
+                            }
+                          >
+                            <span>
+                              <strong>{item.title}</strong>
+                              <PathLabel
+                                path={remote || item.path || ""}
+                                name={item.title}
+                                remote={!!remote}
+                              />
+                            </span>
+                            {tokenFor(
+                              `remote:${remote}:${item.path || ""}:${"revision" in item ? item.revision || "" : ""}`,
+                              remote && "content" in item
+                                ? item.content
+                                : undefined,
+                            )}
+                            <ArrowRight size={16} />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  {!recents.length && !remoteRecents.length && (
+                    <p>No recent files yet.</p>
+                  )}
+                </div>
+              </details>
+            )}
+          </>
+        )}
         {showMarketplace && (
           <SkillsBrowser
             active={!reference && category === "skills"}
@@ -495,77 +920,19 @@ export function ReferencePane({
             }
           />
         )}
-        {(category === "blueprint" || category === "snippet") && (
-          <nav>
-            {entries
-              .filter(
-                (entry) =>
-                  entry.kind === category ||
-                  (category === "blueprint" && entry.kind === "template"),
-              )
-              .map((entry) => (
-                <button
-                  key={entry.id}
-                  onClick={() =>
-                    void library
-                      .read(entry.id)
-                      .then((document) =>
-                        setReference({
-                          title: entry.name,
-                          content: readDraft(document).text,
-                          url: document.source?.url,
-                          path: document.source?.path || document.path,
-                          revision: document.source?.revision,
-                        }),
-                      )
-                      .catch((reason) => setError(String(reason)))
-                  }
-                >
-                  {entry.name}
-                </button>
-              ))}
-          </nav>
-        )}
-        {category === "file" && (
-          <>
-            <button
-              onClick={() =>
-                void open({
-                  multiple: false,
-                  directory: false,
-                  filters: [{ name: "Markdown", extensions: ["md"] }],
-                })
-                  .then((path) => {
-                    if (path) void readFile(path);
-                  })
-                  .catch((reason) => setError(String(reason)))
-              }
-            >
-              Open file…
-            </button>
-            <nav>
-              {recents.map((path) => (
-                <button
-                  key={path}
-                  title={path}
-                  onClick={() => void readFile(path)}
-                >
-                  {path.split(/[\\/]/).pop()}
-                </button>
-              ))}
-            </nav>
-          </>
-        )}
-        {category === "github" && (
-          <button onClick={() => setSourceDialog(true)}>
-            Open GitHub document…
-          </button>
-        )}
       </div>
       {reference && !showClippings && (
-        <div className="reference-document">
+        <div
+          className={`reference-document${reference.custom ? " scratchpad" : ""}`}
+        >
           {raw || reference.custom ? (
             <>
+              {reference.custom && (
+                <p className="scratchpad-description">
+                  Write an idea, paste instructions or describe what you want to
+                  incorporate into your document.
+                </p>
+              )}
               <div className="reference-raw">
                 <textarea
                   ref={textarea}
@@ -578,7 +945,7 @@ export function ReferencePane({
                   }
                   onChange={(event) => {
                     if (reference.custom) {
-                      setCustomText(event.target.value);
+                      setScratchpad(event.target.value);
                       setReference({
                         ...reference,
                         content: event.target.value,
@@ -587,7 +954,7 @@ export function ReferencePane({
                   }}
                   aria-label={
                     reference.custom
-                      ? "Custom text"
+                      ? "Scratchpad"
                       : "Reference Markdown source"
                   }
                   onMouseUp={(event) =>
@@ -623,19 +990,99 @@ export function ReferencePane({
                 )}
               </div>
               {reference.custom && (
-                <footer>
-                  <span>
-                    {customStats.words} words · ~{customStats.tokens} tokens
-                  </span>
-                  <button
-                    onClick={() => {
-                      setCustomText("");
-                      setReference({ ...reference, content: "" });
-                    }}
-                  >
-                    Clear
-                  </button>
-                </footer>
+                <>
+                  <div className="scratchpad-stats">
+                    <span>
+                      {customStats.words} words · ~{customStats.tokens} tokens
+                    </span>
+                    <div className="scratchpad-tools">
+                      <button
+                        className="icon-action"
+                        title="Save as snippet"
+                        aria-label="Save as snippet"
+                        disabled={!reference.content.trim()}
+                        onClick={() =>
+                          prepareSnippet(
+                            reference.content,
+                            reference.title,
+                            0,
+                            reference.content.length,
+                          )
+                        }
+                      >
+                        <BookmarkPlus size={16} />
+                      </button>
+                      <button
+                        className="icon-action"
+                        title="Copy Markdown"
+                        aria-label="Copy Markdown"
+                        disabled={!reference.content.trim()}
+                        onClick={() =>
+                          void writeText(reference.content).catch((reason) =>
+                            setError(String(reason)),
+                          )
+                        }
+                      >
+                        <Copy size={16} />
+                      </button>
+                      <button
+                        className="icon-action"
+                        title="Clear scratchpad"
+                        aria-label="Clear scratchpad"
+                        disabled={!reference.content}
+                        onClick={() => {
+                          setScratchpad("");
+                          setReference({ ...reference, content: "" });
+                        }}
+                      >
+                        <Trash2 size={16} />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="scratchpad-actions">
+                    <button
+                      disabled={!canInsert || !reference.content.trim()}
+                      onClick={() => onInsert(reference.content)}
+                    >
+                      <ArrowLeftToLine size={17} /> Insert manually
+                    </button>
+                    <span
+                      title={
+                        providerStatus === "loading"
+                          ? "Checking AI providers…"
+                          : providerStatus === "error"
+                            ? "Unable to load AI providers."
+                            : providerStatus === "unavailable"
+                              ? "Configure an AI provider with a model in Settings to merge."
+                              : !canInsert
+                                ? "Open an editable destination document to merge."
+                                : !reference.content.trim()
+                                  ? "Write something to merge."
+                                  : "Merge with AI"
+                      }
+                    >
+                      <button
+                        className="primary"
+                        disabled={
+                          !canInsert ||
+                          !reference.content.trim() ||
+                          providerStatus !== "available"
+                        }
+                        onClick={() =>
+                          onMerge({ ...reference, selected: false })
+                        }
+                      >
+                        <GitMerge size={17} /> Merge with AI
+                      </button>
+                    </span>
+                    <p>
+                      <FileText size={14} />{" "}
+                      {canInsert && destination
+                        ? `Destination: ${destination}`
+                        : "No editable destination"}
+                    </p>
+                  </div>
+                </>
               )}
             </>
           ) : (
@@ -760,17 +1207,86 @@ export function ReferencePane({
           </div>,
           document.body,
         )}
+      {fileChoice && (
+        <dialog
+          ref={fileChoiceDialog}
+          aria-labelledby="reference-file-choice-heading"
+          onCancel={() => setFileChoice(false)}
+          onClick={(event) => {
+            const bounds = event.currentTarget.getBoundingClientRect();
+            if (
+              event.target === event.currentTarget &&
+              (event.clientX < bounds.left ||
+                event.clientX > bounds.right ||
+                event.clientY < bounds.top ||
+                event.clientY > bounds.bottom)
+            )
+              setFileChoice(false);
+          }}
+        >
+          <h2 id="reference-file-choice-heading">Open file</h2>
+          <div className="reference-file-options">
+            <button
+              autoFocus
+              onClick={() => {
+                setFileChoice(false);
+                void open({
+                  multiple: false,
+                  directory: false,
+                  filters: [{ name: "Markdown", extensions: ["md"] }],
+                })
+                  .then((path) => {
+                    if (path) void readFile(path);
+                  })
+                  .catch((reason) => setError(String(reason)));
+              }}
+            >
+              <FolderOpen size={18} /> Local file…
+            </button>
+            <button
+              onClick={() => {
+                setFileChoice(false);
+                setSourceDialog(true);
+              }}
+            >
+              <Link size={18} /> Remote URL…
+            </button>
+          </div>
+          <div className="actions">
+            <button onClick={() => setFileChoice(false)}>Cancel</button>
+          </div>
+        </dialog>
+      )}
       {sourceDialog && (
         <SourcePreview
           onClose={() => setSourceDialog(false)}
           onOpen={(source) => {
-            setReference({
+            const document = {
               title: source.path.split("/").pop() || source.path,
               content: source.content,
               url: source.source_url,
               path: source.path,
               revision: source.revision,
-            });
+            };
+            setReference(document);
+            const next = [
+              document,
+              ...remoteRecents.filter(
+                (item) =>
+                  item.url !== document.url ||
+                  item.path !== document.path ||
+                  item.revision !== document.revision,
+              ),
+            ].slice(0, 30);
+            setRemoteRecents(next);
+            try {
+              localStorage.setItem(
+                "agents-director.reference-remotes.v1",
+                JSON.stringify(next),
+              );
+            } catch {
+              /* Recent files are optional. */
+            }
             setSourceDialog(false);
           }}
         />

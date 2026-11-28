@@ -1,17 +1,28 @@
 import type { Clipping } from "../composition/types";
 import type { EditorSelection } from "../editor/MarkdownEditor";
-import type { Proposal, groups } from "./changeGroups";
+import type { Proposal } from "./changeGroups";
+import type { Decision, ReviewParts } from "./reviewRefinement";
 
 export interface EditorReview {
   proposal: Proposal;
-  parts: ReturnType<typeof groups>;
-  accepted: boolean[];
+  parts: ReviewParts;
+  decisions: Decision[];
+  onDecision: (index: number, decision: Decision) => void;
+  onRemaining: (decision: Decision) => void;
+  stale: boolean;
+  busy: boolean;
   counts?: { original: number; proposed: number };
+}
+
+export interface PromptFocusRequest {
+  id: number;
+  documentKey: string;
+  custom: boolean;
 }
 
 export interface SelectionRequest {
   id: number;
-  action: "improve" | "concise" | "custom";
+  action: "improve" | "reduce" | "custom";
   selection: EditorSelection;
   base: string;
 }

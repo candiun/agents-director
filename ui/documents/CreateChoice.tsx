@@ -1,4 +1,4 @@
-import { Blocks, Library } from "lucide-react";
+import { Blocks, FileText, Library } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 export function CreateChoice({
@@ -6,17 +6,18 @@ export function CreateChoice({
   onCreate,
 }: {
   onClose: () => void;
-  onCreate: (kind: "blueprint" | "snippet") => void;
+  onCreate: (kind: "file" | "blueprint" | "snippet") => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [selected, setSelected] = useState<"blueprint" | "snippet">(
-    "blueprint",
+  const [selected, setSelected] = useState<"file" | "blueprint" | "snippet">(
+    "file",
   );
   useEffect(() => {
     dialog.current?.showModal();
   }, []);
   return (
     <dialog
+      className="create-choice-dialog"
       ref={dialog}
       onCancel={onClose}
       aria-labelledby="create-choice-heading"
@@ -34,14 +35,16 @@ export function CreateChoice({
       onKeyDown={(event) => {
         if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
           event.preventDefault();
-          setSelected(event.key === "ArrowLeft" ? "blueprint" : "snippet");
-          const buttons = dialog.current?.querySelectorAll<HTMLButtonElement>(
-            ".create-choices button",
+          const buttons = Array.from(
+            dialog.current?.querySelectorAll<HTMLButtonElement>(
+              ".create-choices button",
+            ) ?? [],
           );
-          buttons?.[event.key === "ArrowLeft" ? 0 : 1]?.focus();
-        } else if (event.key === "Enter") {
-          event.preventDefault();
-          onCreate(selected);
+          const current = buttons.indexOf(
+            document.activeElement as HTMLButtonElement,
+          );
+          const step = event.key === "ArrowLeft" ? -1 : 1;
+          buttons[(current + step + buttons.length) % buttons.length]?.focus();
         }
       }}
     >
@@ -49,6 +52,15 @@ export function CreateChoice({
       <div className="create-choices">
         <button
           autoFocus
+          aria-pressed={selected === "file"}
+          onFocus={() => setSelected("file")}
+          onClick={() => onCreate("file")}
+        >
+          <FileText size={26} />
+          <strong>File</strong>
+          <span>A Markdown file saved on your computer.</span>
+        </button>
+        <button
           aria-pressed={selected === "blueprint"}
           onFocus={() => setSelected("blueprint")}
           onClick={() => onCreate("blueprint")}

@@ -1,156 +1,137 @@
+import { Sparkles, TriangleAlert } from "lucide-react";
+import { actionIcons } from "./operationIcons";
 import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import type { Dispatch, SetStateAction } from "react";
-import { operations } from "./aiPrompts";
 import { library } from "../library";
-import type { Proposal, groups } from "./changeGroups";
+import { operations } from "./aiPrompts";
+import {
+  reviewText,
+  type Decision,
+  type ReviewParts,
+} from "./reviewRefinement";
+import type { Proposal } from "./changeGroups";
 import type { ReviewActions } from "./types";
-
-interface Props {
-  proposal: Proposal;
-  parts: ReturnType<typeof groups>;
-  content: string;
-  counts?: { original: number; proposed: number };
-  accepted: boolean[];
-  setAccepted: Dispatch<SetStateAction<boolean[]>>;
-  status: string;
-  setStatus: Dispatch<SetStateAction<string>>;
-  snippetTitle: string;
-  setSnippetTitle: Dispatch<SetStateAction<string>>;
-  setProposal: Dispatch<SetStateAction<Proposal | undefined>>;
-  onApply: (base: string, content: string) => boolean;
-  onNavigate: (line: number) => void;
-  reviewActions: ReviewActions;
-  onRegenerate?: () => void;
-}
 
 export function AIChangeReview({
   proposal,
   parts,
-  content,
+  decisions,
   counts,
-  accepted,
-  setAccepted,
+  requests,
+  history,
   status,
-  setStatus,
   snippetTitle,
   setSnippetTitle,
-  setProposal,
-  onApply,
-  onNavigate,
+  stale,
+  busy,
+  canReturn,
+  onPrevious,
+  setStatus,
   reviewActions,
-  onRegenerate,
-}: Props) {
-  let index = -1;
-  let sourceLine = 1;
-  let displayLine = 1;
+}: {
+  proposal: Proposal;
+  parts: ReviewParts;
+  decisions: Decision[];
+  counts?: { original: number; proposed: number };
+  requests: string[];
+  history: { proposal: Proposal; requests: string[] }[];
+  status: string;
+  snippetTitle: string;
+  setSnippetTitle: (title: string) => void;
+  stale: boolean;
+  busy: boolean;
+  canReturn: boolean;
+  onPrevious: () => void;
+  setStatus: (status: string) => void;
+  reviewActions: ReviewActions;
+}) {
+  const text = reviewText(parts, decisions);
+  const Icon = actionIcons[proposal.operation];
+  const pending = decisions.filter((decision) => decision === "pending").length;
+  const difference = counts ? counts.proposed - counts.original : undefined;
+  const percent =
+    counts && counts.original
+      ? Math.round(
+          ((counts.proposed - counts.original) * 100) / counts.original,
+        )
+      : undefined;
+  const initialFeedback =
+    history.find((version) => version.requests.length === 0)?.proposal
+      .conflicts ?? (requests.length === 0 ? proposal.conflicts : []);
+  function feedback(conflicts: string[]) {
+    return conflicts.map((conflict, index) => (
+      <div className="ai-review-notice" key={index}>
+        <TriangleAlert size={15} aria-hidden="true" />
+        <span>{conflict}</span>
+      </div>
+    ));
+  }
   return (
-    <div className="ai-content ai-review-panel">
-      <h3>Review {operations[proposal.operation].name}</h3>
-      {proposal.source && <p>Reference passage: {proposal.source.title}</p>}
-      <p>
-        Estimated tokens:{" "}
-        {counts
-          ? `${counts.original} → ${counts.proposed} (${counts.proposed - counts.original >= 0 ? "+" : ""}${counts.proposed - counts.original})`
-          : "Calculating…"}
-      </p>
-      {content !== proposal.destination && (
-        <p className="notice" role="alert">
-          The document has changed since this proposal.
-          {onRegenerate && <button onClick={onRegenerate}>Regenerate</button>}
-        </p>
-      )}
-      {proposal.conflicts.map((conflict, i) => (
-        <p className="notice" key={i}>
-          {conflict}
-        </p>
-      ))}
-      <div className="ai-change-list">
-        {parts.map((part, i) => {
-          const line = displayLine;
-          if (part.unchanged !== undefined) {
-            const lines = part.unchanged.split("\n").length - 1;
-            sourceLine += lines;
-            displayLine += lines;
-            return null;
-          }
-          if (!part.change) return null;
-          index++;
-          const groupIndex = index;
-          const sourceStart = sourceLine;
-          const oldLines = part.change.old.split("\n").length - 1;
-          sourceLine += oldLines;
-          displayLine +=
-            oldLines +
-            (accepted[groupIndex]
-              ? part.change.next.split("\n").length - 1
-              : 0);
-          const heading = proposal.base
-            .split("\n")
-            .slice(0, sourceStart)
-            .reverse()
-            .find((value) => /^#{1,6}\s/.test(value));
-          return (
-            <div className="ai-change-item" key={i}>
-              <input
-                type="checkbox"
-                aria-label={`Include change ${groupIndex + 1}`}
-                checked={!!accepted[groupIndex]}
-                onChange={(event) =>
-                  setAccepted((previous) =>
-                    previous.map((value, n) =>
-                      n === groupIndex ? event.target.checked : value,
-                    ),
-                  )
-                }
-              />
-              <button onClick={() => onNavigate(line)}>
-                {heading ? heading.replace(/^#+\s*/, "") : "Change"} · Line{" "}
-                {sourceStart}
-              </button>
-            </div>
-          );
-        })}
+    <div className="ai-main ai-refinement-summary">
+      <div className="ai-review-summary-heading">
+        <span className="resource-icon blueprint">
+          <Icon size={19} aria-hidden="true" />
+        </span>
+        <span>
+          <strong>{operations[proposal.operation].name}</strong>
+          <small>
+            {pending} pending {pending === 1 ? "change" : "changes"}
+          </small>
+        </span>
       </div>
-      <div className="ai-review-footer">
-        <div className="ai-review-selection">
-          <button onClick={() => setAccepted(accepted.map(() => true))}>
-            Select all
-          </button>
-          <button onClick={() => setAccepted(accepted.map(() => false))}>
-            Deselect all
-          </button>
+      {counts && difference !== undefined && (
+        <div className={`ai-token-impact${difference < 0 ? " reduction" : ""}`}>
+          <div>
+            <strong>
+              {difference > 0 ? "+" : ""}
+              {difference.toLocaleString()} tokens
+            </strong>
+            {percent !== undefined && (
+              <span>
+                {percent > 0 ? "+" : ""}
+                {percent}%
+              </span>
+            )}
+          </div>
+          <small>
+            Estimated · {counts.original.toLocaleString()} →{" "}
+            {counts.proposed.toLocaleString()} tokens
+          </small>
         </div>
-        {!proposal.source && (
-          <button
-            className="ai-primary"
-            disabled={
-              content !== proposal.destination || !accepted.some(Boolean)
-            }
-            onClick={() => {
-              let n = 0;
-              const result = parts
-                .map(
-                  (part) =>
-                    part.unchanged ??
-                    (accepted[n++] ? part.change!.next : part.change!.old),
-                )
-                .join("");
-              if (onApply(proposal.base, result)) {
-                setProposal(undefined);
-                setStatus("Changes applied. Save when ready.");
-              } else
-                setStatus(
-                  "The document changed. Discard this proposal and generate again.",
-                );
-            }}
-          >
-            Apply selected ({accepted.filter(Boolean).length})
-          </button>
-        )}
-        <button onClick={() => setProposal(undefined)}>Discard</button>
-      </div>
+      )}
+      {stale && (
+        <div className="ai-review-notice blocking" role="alert">
+          <TriangleAlert size={15} aria-hidden="true" />
+          <span>
+            The document has changed since this proposal. Reject the proposal to
+            start again.
+          </span>
+        </div>
+      )}
+      {feedback(initialFeedback)}
+      {requests.map((request, index) => {
+        const response =
+          history.find((version) => version.requests.length === index + 1)
+            ?.proposal ??
+          (index === requests.length - 1 ? proposal : undefined);
+        return (
+          <div className="ai-refinement-message" key={index}>
+            <p className="ai-refinement-request">{request}</p>
+            {response?.conflicts.map((message, i) => (
+              <p className="ai-model-feedback" key={i}>
+                <Sparkles size={15} aria-hidden="true" />
+                <span>{message}</span>
+              </p>
+            ))}
+          </div>
+        );
+      })}
+      {canReturn && (
+        <button disabled={busy} onClick={onPrevious}>
+          Previous proposal
+        </button>
+      )}
       {proposal.source && (
-        <>
+        <div className="actions">
           <label>
             Snippet title{" "}
             <input
@@ -158,76 +139,67 @@ export function AIChangeReview({
               onChange={(event) => setSnippetTitle(event.target.value)}
             />
           </label>
-          <div className="actions">
-            {(["insert", "collect", "snippet", "copy"] as const).map(
-              (action) => (
-                <button
-                  key={action}
-                  disabled={
-                    !accepted.some(Boolean) ||
-                    (action === "insert" && content !== proposal.destination) ||
-                    (action === "snippet" && !snippetTitle.trim())
-                  }
-                  onClick={() => {
-                    let n = 0;
-                    const text = parts
-                      .map(
-                        (part) =>
-                          part.unchanged ??
-                          (accepted[n++]
-                            ? part.change!.next
-                            : part.change!.old),
-                      )
-                      .join("");
-                    const original = proposal.source!;
-                    const source = {
-                      title: original.title,
-                      url: original.url,
-                      path: original.path,
-                      revision: original.revision,
-                      start: original.start,
-                      end: original.end,
-                      extracted_at: new Date().toISOString(),
-                    };
-                    if (action === "insert") {
-                      setProposal(undefined);
-                      reviewActions.insert(text);
-                    } else if (action === "collect") {
-                      reviewActions.collect({
-                        id: crypto.randomUUID(),
-                        title: snippetTitle.trim() || original.title,
-                        content: text,
-                        source,
-                      });
-                      setStatus("Collected.");
-                    } else if (action === "copy")
-                      void writeText(text)
-                        .then(() => setStatus("Copied."))
-                        .catch((reason) => setStatus(String(reason)));
-                    else
-                      void library
-                        .create(snippetTitle.trim(), text, "snippet", source)
-                        .then(() => {
-                          reviewActions.snippetCreated();
-                          setStatus("Snippet saved.");
-                        })
-                        .catch((reason) => setStatus(String(reason)));
-                  }}
-                >
-                  {action === "insert"
-                    ? "Insert"
-                    : action === "collect"
-                      ? "Collect"
-                      : action === "snippet"
-                        ? "Save as snippet"
-                        : "Copy Markdown"}
-                </button>
-              ),
-            )}
-          </div>
-        </>
+          <button
+            onClick={() =>
+              void writeText(text)
+                .then(() => setStatus("Copied."))
+                .catch((reason) => setStatus(String(reason)))
+            }
+          >
+            Copy Markdown
+          </button>
+          <button
+            onClick={() => {
+              const original = proposal.source!;
+              reviewActions.collect({
+                id: crypto.randomUUID(),
+                title: original.title,
+                content: text,
+                source: {
+                  title: original.title,
+                  url: original.url,
+                  path: original.path,
+                  revision: original.revision,
+                  start: original.start,
+                  end: original.end,
+                  extracted_at: new Date().toISOString(),
+                },
+              });
+              setStatus("Collected.");
+            }}
+          >
+            Collect
+          </button>
+          <button
+            disabled={!snippetTitle.trim()}
+            onClick={() => {
+              const original = proposal.source!;
+              void library
+                .create(snippetTitle.trim(), text, "snippet", {
+                  title: original.title,
+                  url: original.url,
+                  path: original.path,
+                  revision: original.revision,
+                  start: original.start,
+                  end: original.end,
+                  extracted_at: new Date().toISOString(),
+                })
+                .then(() => {
+                  reviewActions.snippetCreated();
+                  setStatus("Snippet saved.");
+                })
+                .catch((reason) => setStatus(String(reason)));
+            }}
+          >
+            Save as snippet
+          </button>
+        </div>
       )}
-      {status && <p role="status">{status}</p>}
+      {status && status !== "Review the proposed changes." && (
+        <p className="ai-muted" role="status">
+          {status}
+        </p>
+      )}
     </div>
   );
 }

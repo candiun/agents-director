@@ -1,10 +1,12 @@
+import { PathLabel } from "./shared/PathLabel";
+import { samePath } from "./shared/samePath";
 import { usePointerDrag } from "./shared/usePointerDrag";
 import { TabBar } from "./documents/TabBar";
-import type { ReviewActions } from "./ai/types";
+import type { PromptFocusRequest, ReviewActions } from "./ai/types";
 import { upsertTab, closeTabSelection, type Tab } from "./documents/tabs";
 import { useLibrarySession } from "./documents/useLibrarySession";
 import type { LibrarySession as OpenDocument } from "./documents/reconciliation";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Blocks,
   BookOpen,
@@ -42,6 +44,8 @@ import { SourcePreview } from "./discovery/SourcePreview";
 import { SkillsBrowser } from "./discovery/SkillsBrowser";
 import { ExportDialog } from "./documents/ExportDialog";
 import { CreateChoice } from "./documents/CreateChoice";
+import { QuickOpen } from "./documents/QuickOpen";
+import { savedDraft } from "./documents/liveDrafts";
 import {
   ReferencePane,
   type Clipping,
@@ -62,10 +66,27 @@ import {
 export function App() {
   const startDrag = usePointerDrag();
   const [entries, setEntries] = useState<Entry[]>([]);
+  const [quickOpen, setQuickOpen] = useState(false);
+  const reviewActive = useRef(false);
+  const onReviewActive = useCallback((active: boolean) => {
+    reviewActive.current = active;
+  }, []);
+  const [access, setAccess] = useState<string[]>(() => {
+    try {
+      const value: unknown = JSON.parse(
+        localStorage.getItem("agents-director.quick-access.v1") || "[]",
+      );
+      return Array.isArray(value)
+        ? value.filter((item): item is string => typeof item === "string")
+        : [];
+    } catch {
+      return [];
+    }
+  });
   const [showFiles, setShowFiles] = useState(false);
   const [section, setSection] = useState<
     "files" | "blueprint" | "snippet" | "discover"
-  >("blueprint");
+  >("files");
   const [recents, setRecents] = useState<string[]>([]);
   const [scanResults, setScanResults] = useState<string[]>();
   const [scanError, setScanError] = useState("");
@@ -90,9 +111,12 @@ export function App() {
   const [rendered, setRendered] = useState(false);
   const [referenceOpen, setReferenceOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
+  const [aiFocusRequest, setAiFocusRequest] = useState<PromptFocusRequest>();
+  const aiFocusId = useRef(0);
   const [aiSettings, setAiSettings] = useState<"providers" | "prompts">();
   const [settingsRevision, setSettingsRevision] = useState(0);
   const [reference, setReference] = useState<ReferenceDocument>();
+  const [scratchpad, setScratchpad] = useState("");
   const [clippings, setClippings] = useState<Clipping[]>([]);
   const [aiMerge, setAiMerge] = useState<
     ReferenceDocument & { selected: boolean }
@@ -112,7 +136,26 @@ export function App() {
     y: number;
   }>();
 
+  function recordAccess(key: string) {
+    setAccess((previous) => {
+      const next = [key, ...previous.filter((item) => item !== key)].slice(
+        0,
+        100,
+      );
+      try {
+        localStorage.setItem(
+          "agents-director.quick-access.v1",
+          JSON.stringify(next),
+        );
+      } catch {
+        /* Recent ordering is optional. */
+      }
+      return next;
+    });
+  }
+
   function display(document: Document) {
+    recordAccess(`library:${document.entry.id}`);
     liveFiles.current?.cancelLoad();
     const draft = readDraft(document);
     setOpen((previous) => ({
@@ -134,10 +177,13 @@ export function App() {
   }
 
   function openFileTab(path: string, dirty: boolean) {
+    if (!path.startsWith("untitled:")) recordAccess(`file:${path}`);
     selection.current++;
     const tab: Tab = {
       key: `file:${path}`,
-      title: path.split(/[\\/]/).pop() || path,
+      title: path.startsWith("untitled:")
+        ? "Untitled"
+        : path.split(/[\\/]/).pop() || path,
       type: "file",
       path,
       dirty,
@@ -160,6 +206,7 @@ export function App() {
       setShowFiles(false);
       setSection("files");
     } else if (open?.document.entry.id === tab.id) {
+      recordAccess(tab.key);
       selection.current++;
       setShowFiles(false);
       setActiveKey(tab.key);
@@ -221,7 +268,33 @@ export function App() {
   }
 
   useEffect(() => {
+    function quickOpenShortcut(event: KeyboardEvent) {
+      if (
+        !desktop ||
+        (macTitlebar
+          ? !event.metaKey || event.ctrlKey
+          : !event.ctrlKey || event.metaKey) ||
+        event.altKey ||
+        event.shiftKey ||
+        event.key.toLowerCase() !== "k"
+      )
+        return;
+      if (
+        quickOpen ||
+        document.querySelector("dialog[open], [aria-modal='true']")
+      )
+        return;
+      event.preventDefault();
+      event.stopPropagation();
+      setQuickOpen(true);
+    }
+    window.addEventListener("keydown", quickOpenShortcut, true);
+    return () => window.removeEventListener("keydown", quickOpenShortcut, true);
+  }, [quickOpen]);
+
+  useEffect(() => {
     function shortcut(event: KeyboardEvent) {
+      if (quickOpen) return;
       if (
         event.ctrlKey &&
         !event.metaKey &&
@@ -251,6 +324,28 @@ export function App() {
       }
       if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey)
         return;
+      if (event.key.toLowerCase() === "l") {
+        const tab = tabs.find((item) => item.key === activeKey);
+        if (!desktop || !tab || (tab.type !== "file" && tab.type !== "library"))
+          return;
+        event.preventDefault();
+        setSection(
+          tab.type === "library" &&
+            entries.find((entry) => entry.id === tab.id)?.kind === "snippet"
+            ? "snippet"
+            : tab.type === "library"
+              ? "blueprint"
+              : "files",
+        );
+        setAiFocusRequest({
+          id: ++aiFocusId.current,
+          documentKey: tab.key,
+          custom: !aiOpen,
+        });
+        setAiOpen(true);
+        setInsertion(undefined);
+        return;
+      }
       if (event.key.toLowerCase() === "n") {
         event.preventDefault();
         setShowCreateChoice(true);
@@ -287,8 +382,18 @@ export function App() {
     setAiSourceRewrite(undefined);
   }, [activeKey]);
   function toggleReference() {
-    setReferenceOpen((previous) => !previous);
+    if (aiOpen) {
+      setAiOpen(false);
+      setReferenceOpen(true);
+    } else {
+      setReferenceOpen((previous) => !previous);
+    }
     setInsertion(undefined);
+  }
+
+  function showReference() {
+    setAiOpen(false);
+    setReferenceOpen(true);
   }
 
   function toggleAI() {
@@ -322,8 +427,7 @@ export function App() {
 
   const reviewActions: ReviewActions = {
     insert(content) {
-      setAiOpen(false);
-      setReferenceOpen(true);
+      showReference();
       setRendered(false);
       setInsertion(content);
     },
@@ -338,39 +442,46 @@ export function App() {
     },
   };
 
+  async function showLibraryReference(entry: Entry, destinationPath?: string) {
+    const document = await library.read(entry.id);
+    if (destinationPath && samePath(document.path, destinationPath))
+      throw new Error("The destination cannot be its own reference.");
+    const content =
+      open?.document.entry.id === entry.id
+        ? open.draft.text
+        : readDraft(document).text;
+    setReference({
+      title: entry.name,
+      content,
+      path: document.source?.path || document.path,
+      url: document.source?.url,
+      revision: document.source?.revision,
+    });
+    recordAccess(`library:${entry.id}`);
+    showReference();
+  }
+
   function openLibraryReference(entry: Entry) {
-    void library
-      .read(entry.id)
-      .then((document) => {
-        const content =
-          open?.document.entry.id === entry.id
-            ? open.draft.text
-            : readDraft(document).text;
-        setReference({
-          title: entry.name,
-          content,
-          path: document.source?.path || document.path,
-          url: document.source?.url,
-          revision: document.source?.revision,
-        });
-        setReferenceOpen(true);
-      })
-      .catch((reason) => setError(String(reason)));
+    void showLibraryReference(entry).catch((reason) =>
+      setError(String(reason)),
+    );
+  }
+
+  async function showFileReference(path: string, content?: string) {
+    const text = content === undefined ? await library.readFile(path) : content;
+    setReference({
+      title: path.split(/[\\/]/).pop() || path,
+      content: text,
+      path,
+    });
+    recordAccess(`file:${path}`);
+    showReference();
   }
 
   function openFileReference(path: string, content?: string) {
-    void (
-      content === undefined ? library.readFile(path) : Promise.resolve(content)
-    )
-      .then((text) => {
-        setReference({
-          title: path.split(/[\\/]/).pop() || path,
-          content: text,
-          path,
-        });
-        setReferenceOpen(true);
-      })
-      .catch((reason) => setError(String(reason)));
+    void showFileReference(path, content).catch((reason) =>
+      setError(String(reason)),
+    );
   }
 
   function resizeReference(event: React.PointerEvent) {
@@ -769,8 +880,16 @@ export function App() {
                       }
                       onClick={() => liveFiles.current?.activate(path)}
                     >
-                      {path.split(/[\\/]/).pop()}
-                      <small>{path}</small>
+                      <span className="resource-icon file">
+                        <FileText size={17} />
+                      </span>
+                      <span className="sidebar-resource-text">
+                        <strong>{path.split(/[\\/]/).pop()}</strong>
+                        <PathLabel
+                          path={path}
+                          name={path.split(/[\\/]/).pop() || path}
+                        />
+                      </span>
                     </button>
                   ))}
                   {!scanResults.length && <p>No instruction files found.</p>}
@@ -795,8 +914,16 @@ export function App() {
                   }}
                   onClick={() => liveFiles.current?.activate(path)}
                 >
-                  {path.split(/[\\/]/).pop()}
-                  <small>{path}</small>
+                  <span className="resource-icon file">
+                    <FileText size={17} />
+                  </span>
+                  <span className="sidebar-resource-text">
+                    <strong>{path.split(/[\\/]/).pop()}</strong>
+                    <PathLabel
+                      path={path}
+                      name={path.split(/[\\/]/).pop() || path}
+                    />
+                  </span>
                 </button>
               ))}
             </nav>
@@ -873,7 +1000,16 @@ export function App() {
                           });
                       }}
                     >
-                      {entry.name}
+                      <span className={`resource-icon ${kind}`}>
+                        {kind === "snippet" ? (
+                          <CodeXml size={17} />
+                        ) : (
+                          <Library size={17} />
+                        )}
+                      </span>
+                      <span className="sidebar-resource-text">
+                        {entry.name}
+                      </span>
                     </button>
                   ))}
               </nav>
@@ -1140,7 +1276,7 @@ export function App() {
                             className="icon-action"
                             aria-label="Toggle AI Assistant"
                             title="Toggle AI Assistant"
-                            onClick={() => setAiOpen(!aiOpen)}
+                            onClick={toggleAI}
                           >
                             <Sparkles size={18} />
                           </button>
@@ -1162,10 +1298,7 @@ export function App() {
                             className="icon-action"
                             aria-label="Toggle reference pane (⌃])"
                             title="Toggle reference pane (⌃])"
-                            onClick={() => {
-                              setReferenceOpen(!referenceOpen);
-                              setInsertion(undefined);
-                            }}
+                            onClick={toggleReference}
                           >
                             <Columns2 size={18} />
                           </button>
@@ -1222,10 +1355,13 @@ export function App() {
                       }
                       referenceOpen={referenceOpen}
                       aiOpen={aiOpen}
+                      aiFocusRequest={aiFocusRequest}
+                      onAIFocusHandled={() => setAiFocusRequest(undefined)}
                       reference={reference}
                       aiMerge={aiMerge}
                       aiSourceRewrite={aiSourceRewrite}
                       reviewActions={reviewActions}
+                      onReviewActive={onReviewActive}
                       onToggleAI={toggleAI}
                       onAISettings={(section) => setAiSettings(section)}
                       settingsRevision={settingsRevision}
@@ -1261,6 +1397,12 @@ export function App() {
               controllerRef={liveFiles}
               active={showFiles && section !== "discover"}
               onOpened={openFileTab}
+              onSavedAs={(oldPath, path) => {
+                setTabs((previous) =>
+                  previous.filter((tab) => tab.key !== `file:${oldPath}`),
+                );
+                openFileTab(path, false);
+              }}
               onRecents={setRecents}
               onDirty={(path, dirty) =>
                 setTabs((previous) =>
@@ -1271,10 +1413,13 @@ export function App() {
               }
               referenceOpen={referenceOpen}
               aiOpen={aiOpen}
+              aiFocusRequest={aiFocusRequest}
+              onAIFocusHandled={() => setAiFocusRequest(undefined)}
               reference={reference}
               aiMerge={aiMerge}
               aiSourceRewrite={aiSourceRewrite}
               reviewActions={reviewActions}
+              onReviewActive={onReviewActive}
               onToggleAI={toggleAI}
               onToggleReference={toggleReference}
               onAISettings={(section) => setAiSettings(section)}
@@ -1306,7 +1451,7 @@ export function App() {
                   url: document.source_repo || document.url,
                   revision: document.revision || undefined,
                 });
-                setReferenceOpen(true);
+                showReference();
                 const tab = tabs.find((item) => item.key === activeKey);
                 setSection(
                   tab?.type === "library" &&
@@ -1351,7 +1496,17 @@ export function App() {
               <ReferencePane
                 entries={entries}
                 recents={recents}
+                activeLibrary={
+                  open
+                    ? { id: open.document.entry.id, content: open.draft.text }
+                    : undefined
+                }
                 reference={reference}
+                scratchpad={scratchpad}
+                setScratchpad={setScratchpad}
+                destination={tabs.find((tab) => tab.key === activeKey)?.title}
+                settingsRevision={settingsRevision}
+                active={!aiOpen}
                 clippings={clippings}
                 setClippings={setClippings}
                 setReference={(document) => {
@@ -1394,6 +1549,97 @@ export function App() {
           )}
         </div>
       </div>
+      {quickOpen && (
+        <QuickOpen
+          entries={entries}
+          recents={recents}
+          access={access}
+          canReference={
+            desktop &&
+            !!activeKey &&
+            (activeKey.startsWith("file:") || activeKey.startsWith("library:"))
+          }
+          defaultReference={
+            referenceOpen &&
+            !aiOpen &&
+            section !== "discover" &&
+            !reviewActive.current
+          }
+          destinationKey={activeKey}
+          destinationPath={
+            activeKey?.startsWith("file:")
+              ? activeKey.slice(5)
+              : activeKey?.startsWith("library:")
+                ? open?.document.path
+                : undefined
+          }
+          destination={tabs.find((tab) => tab.key === activeKey)?.title}
+          onClose={(opened, mode) => {
+            setQuickOpen(false);
+            if (opened && mode === "editor")
+              requestAnimationFrame(() =>
+                requestAnimationFrame(() => {
+                  document
+                    .querySelector<HTMLElement>(
+                      ".workspace-content main .editor-source:not([hidden]) .cm-content",
+                    )
+                    ?.focus();
+                }),
+              );
+          }}
+          onOpen={async (item, mode) => {
+            if (mode === "reference") {
+              if (
+                !activeKey ||
+                item.key === activeKey ||
+                !(
+                  activeKey.startsWith("file:") ||
+                  activeKey.startsWith("library:")
+                )
+              )
+                throw new Error(
+                  "Choose a different reference and an editable destination.",
+                );
+              if (item.entry)
+                await showLibraryReference(
+                  item.entry,
+                  activeKey.startsWith("file:")
+                    ? activeKey.slice(5)
+                    : undefined,
+                );
+              else if (item.path) {
+                const disk = await library.readFile(item.path);
+                await showFileReference(
+                  item.path,
+                  savedDraft(item.path)?.text ?? disk,
+                );
+              }
+              if (section === "discover") {
+                setSection(
+                  activeKey.startsWith("library:")
+                    ? open?.document.entry.kind === "snippet"
+                      ? "snippet"
+                      : "blueprint"
+                    : "files",
+                );
+              }
+            } else if (item.entry) {
+              const tab = tabs.find((candidate) => candidate.key === item.key);
+              if (tab && open?.document.entry.id === item.entry.id)
+                activateTab(tab);
+              else {
+                const document = await library.read(item.entry.id);
+                selection.current++;
+                display(document);
+              }
+            } else if (item.path) {
+              if (!liveFiles.current)
+                throw new Error("File editor is unavailable.");
+              await liveFiles.current.activateChecked(item.path);
+            }
+          }}
+        />
+      )}
       {aiSettings && (
         <AISettings
           initial={aiSettings}
@@ -1432,7 +1678,8 @@ export function App() {
           onClose={() => setShowCreateChoice(false)}
           onCreate={(kind) => {
             setShowCreateChoice(false);
-            createUntitled(kind);
+            if (kind === "file") liveFiles.current?.newFile();
+            else createUntitled(kind);
           }}
         />
       )}
@@ -1469,6 +1716,37 @@ export function App() {
           onClose={() => setShowSources(false)}
           onOpen={(source) => {
             selection.current++;
+            try {
+              const key = "agents-director.reference-remotes.v1";
+              const stored: unknown = JSON.parse(
+                localStorage.getItem(key) || "[]",
+              );
+              const previous = Array.isArray(stored) ? stored : [];
+              const document = {
+                title: source.path.split("/").pop() || source.path,
+                content: source.content,
+                url: source.source_url,
+                path: source.path,
+                revision: source.revision,
+              };
+              localStorage.setItem(
+                key,
+                JSON.stringify(
+                  [
+                    document,
+                    ...previous.filter(
+                      (item) =>
+                        item?.url !== document.url ||
+                        item?.path !== document.path ||
+                        item?.revision !== document.revision,
+                    ),
+                  ].slice(0, 30),
+                ),
+              );
+              window.dispatchEvent(new Event("reference-remotes-changed"));
+            } catch {
+              /* Recent files are optional. */
+            }
             const tab: Tab = {
               key: `remote:${source.repository}:${source.revision}:${source.path}`,
               title: source.path.split("/").pop() || source.path,
@@ -1602,7 +1880,7 @@ export function App() {
                         revision: tab.source.revision,
                       },
                 );
-                setReferenceOpen(true);
+                showReference();
               },
             },
             {
