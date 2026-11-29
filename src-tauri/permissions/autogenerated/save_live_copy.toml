@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-save-live-copy"
+description = "Enables the save_live_copy command without any pre-configured scope."
+commands.allow = ["save_live_copy"]
+
+[[permission]]
+identifier = "deny-save-live-copy"
+description = "Denies the save_live_copy command without any pre-configured scope."
+commands.deny = ["save_live_copy"]

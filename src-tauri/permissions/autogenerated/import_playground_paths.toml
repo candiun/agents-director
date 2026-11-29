@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-import-playground-paths"
+description = "Enables the import_playground_paths command without any pre-configured scope."
+commands.allow = ["import_playground_paths"]
+
+[[permission]]
+identifier = "deny-import-playground-paths"
+description = "Denies the import_playground_paths command without any pre-configured scope."
+commands.deny = ["import_playground_paths"]

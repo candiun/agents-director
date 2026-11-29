@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-import-playground-directory"
+description = "Enables the import_playground_directory command without any pre-configured scope."
+commands.allow = ["import_playground_directory"]
+
+[[permission]]
+identifier = "deny-import-playground-directory"
+description = "Denies the import_playground_directory command without any pre-configured scope."
+commands.deny = ["import_playground_directory"]

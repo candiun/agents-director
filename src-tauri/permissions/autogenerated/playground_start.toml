@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-playground-start"
+description = "Enables the playground_start command without any pre-configured scope."
+commands.allow = ["playground_start"]
+
+[[permission]]
+identifier = "deny-playground-start"
+description = "Denies the playground_start command without any pre-configured scope."
+commands.deny = ["playground_start"]

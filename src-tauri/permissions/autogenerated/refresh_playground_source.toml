@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-refresh-playground-source"
+description = "Enables the refresh_playground_source command without any pre-configured scope."
+commands.allow = ["refresh_playground_source"]
+
+[[permission]]
+identifier = "deny-refresh-playground-source"
+description = "Denies the refresh_playground_source command without any pre-configured scope."
+commands.deny = ["refresh_playground_source"]

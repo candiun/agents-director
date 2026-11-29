@@ -1,0 +1,4 @@
+[[permission]]
+identifier = "allow-open-source-url"
+description = "Allows opening an HTTPS source URL."
+commands.allow = ["open_source_url"]

@@ -1,0 +1,43 @@
+[package]
+name = "agents-director"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.23"
+reqwest = { version = "0.13", default-features = false, features = ["form", "json", "native-tls", "query", "stream"] }
+url = "2"
+percent-encoding = "2"
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-clipboard-manager = "2"
+tempfile = "3"
+thiserror = "2"
+keyring = { version = "3.6.3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+tokio = { version = "1", features = ["sync", "time"] }
+futures-util = "0.3"
+eventsource-stream = "0.2.3"
+jsonwebtoken = { version = "12", features = ["rust_crypto"] }
+sha2 = "0.11"
+rand = "0.10"
+uuid = { version = "1", features = ["v4"] }
+ignore = "0.4.35"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+rustix = { version = "1.1.6", features = ["fs"] }
+
+[target."cfg(windows)".dependencies]
+cap-std = "4.0.3"

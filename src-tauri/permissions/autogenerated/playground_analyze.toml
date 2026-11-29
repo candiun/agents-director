@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-playground-analyze"
+description = "Enables the playground_analyze command without any pre-configured scope."
+commands.allow = ["playground_analyze"]
+
+[[permission]]
+identifier = "deny-playground-analyze"
+description = "Denies the playground_analyze command without any pre-configured scope."
+commands.deny = ["playground_analyze"]
