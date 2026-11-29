@@ -17500,8 +17500,8 @@ the following restrictions:
 ========================================================================
 
 Rust: MIT
-agents-director 0.2.0
-codex-runner 0.2.0
+agents-director 0.2.1
+codex-runner 0.2.1
 
 MIT License
 
