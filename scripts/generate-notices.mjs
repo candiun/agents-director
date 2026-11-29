@@ -52,10 +52,17 @@ for (const [path, info] of Object.entries(lock.packages).sort(([a], [b]) =>
     `npm: ${manifest.name} ${manifest.version}\nLicense: ${info.license || "unknown"}\n\n${texts.join("\n\n")}`,
   );
 }
+const firstPartyCrates = [];
+
 for (const item of rust.licenses) {
   const crates = [];
   for (const { crate: pkg } of item.used_by) {
     const name = `${pkg.name} ${pkg.version}${pkg.authors.length ? ` (${pkg.authors.join(", ")})` : ""}`;
+    if (pkg.name === "agents-director" || pkg.name === "codex-runner") {
+      firstPartyCrates.push(name);
+      continue;
+    }
+
     if (
       item.id === "BSD-3-Clause" &&
       pkg.name === "alloc-stdlib" &&
@@ -72,6 +79,12 @@ for (const item of rust.licenses) {
     sections.push(`Rust: ${item.id}\n${crates.join("\n")}\n\n${item.text}`);
   }
 }
+if (firstPartyCrates.length) {
+  firstPartyCrates.sort();
+  const license = readFileSync("LICENSE", "utf8").trim();
+  sections.push(`Rust: MIT\n${firstPartyCrates.join("\n")}\n\n${license}`);
+}
+
 writeFileSync(
   "THIRD_PARTY_NOTICES.txt",
   sections
