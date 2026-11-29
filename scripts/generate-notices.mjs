@@ -52,6 +52,14 @@ for (const [path, info] of Object.entries(lock.packages).sort(([a], [b]) =>
     `npm: ${manifest.name} ${manifest.version}\nLicense: ${info.license || "unknown"}\n\n${texts.join("\n\n")}`,
   );
 }
+// These crates are MIT-only at the pinned upstream revision; cargo-about lacks their copyright notice.
+const objc2MitPackages = new Set([
+  "block2@0.6.2",
+  "objc2@0.6.5",
+  "objc2-encode@4.1.0",
+  "objc2-foundation@0.3.2",
+]);
+const objc2Crates = [];
 const firstPartyCrates = [];
 
 for (const item of rust.licenses) {
@@ -60,6 +68,11 @@ for (const item of rust.licenses) {
     const name = `${pkg.name} ${pkg.version}${pkg.authors.length ? ` (${pkg.authors.join(", ")})` : ""}`;
     if (pkg.name === "agents-director" || pkg.name === "codex-runner") {
       firstPartyCrates.push(name);
+      continue;
+    }
+
+    if (item.id === "MIT" && objc2MitPackages.has(`${pkg.name}@${pkg.version}`)) {
+      objc2Crates.push(name);
       continue;
     }
 
@@ -77,6 +90,12 @@ for (const item of rust.licenses) {
   if (crates.length) {
     crates.sort();
     sections.push(`Rust: ${item.id}\n${crates.join("\n")}\n\n${item.text}`);
+  }
+
+  if (objc2Crates.length && item.id === "MIT") {
+    objc2Crates.sort();
+    const text = readFileSync("licenses/objc2-MIT.txt", "utf8").trim();
+    sections.push(`Rust: MIT\n${objc2Crates.join("\n")}\n\n${text}`);
   }
 }
 if (firstPartyCrates.length) {
