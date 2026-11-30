@@ -365,22 +365,22 @@ fn start_generation(
 }
 
 #[tauri::command]
-pub(crate) fn playground_analyze(
+pub(crate) async fn playground_analyze(
     app: tauri::AppHandle,
     data: State<'_, AppData>,
     requests: State<'_, ai::Requests>,
     signout: State<'_, ChatgptSignout>,
     input: ai::PlaygroundAnalysisInput,
 ) -> Result<(), String> {
-    let instructions = "Compare the two responses using only the supplied inputs. Do not select a winner or claim that code was executed. Return a JSON array of observed differences. Each item must have title, a, b, excerptA, excerptB, instructionA, instructionB and hypothesis string fields. Response excerpts must be exact substrings of their respective responses. Instruction excerpts must be exact substrings of their respective instructions. Use an empty string if evidence is unavailable. Hypotheses about instruction causes must be explicitly uncertain. Return only JSON.";
     if input.request_id.is_empty() {
         return Err("A request identifier is required.".into());
     }
-    if input.prompt.trim().is_empty()
-        || input.prompt.len().saturating_add(instructions.len()) > ai::MAX_RESPONSE
-    {
-        return Err("Comparison input is empty or too large.".into());
-    }
+    let root = data.0.clone();
+    let comparison = input.prompt;
+    let prompt =
+        tauri::async_runtime::spawn_blocking(move || ai::playground_analysis(&root, &comparison))
+            .await
+            .map_err(|e| e.to_string())??;
     start_generation(
         app,
         data,
@@ -389,8 +389,8 @@ pub(crate) fn playground_analyze(
         input.id,
         input.request_id,
         ai::Generation {
-            instructions: instructions.into(),
-            prompt: input.prompt,
+            instructions: ai::PLAYGROUND_ANALYSIS_SYSTEM_PROMPT.into(),
+            prompt,
             validate_proposal: false,
         },
     )

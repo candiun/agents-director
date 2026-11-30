@@ -1,7 +1,9 @@
+import playgroundAnalysisPrompt from "../../templates/playground-analysis-prompt.txt?raw";
 import { invoke } from "@tauri-apps/api/core";
 export type Operation = "improve" | "reduce" | "rewrite" | "merge" | "custom";
+export type PromptOperation = Operation | "playground_analysis";
 export const operations: Record<
-  Operation,
+  PromptOperation,
   {
     name: string;
     description: string;
@@ -107,16 +109,25 @@ Document name: {{document_name}}
     variables: ["document", "document_name", "user_instruction"],
     required: ["document", "user_instruction"],
   },
+  playground_analysis: {
+    name: "Playground analysis",
+    description:
+      "Customize how Playground responses are evaluated. Comparison data and the required response format are included automatically.",
+    template: playgroundAnalysisPrompt,
+    variables: [],
+    required: [],
+  },
 };
-let overrides: Partial<Record<Operation, string>> = {};
+let overrides: Partial<Record<PromptOperation, string>> = {};
 export async function loadPrompts() {
-  overrides = await invoke<Partial<Record<Operation, string>>>("ai_prompts");
+  overrides =
+    await invoke<Partial<Record<PromptOperation, string>>>("ai_prompts");
 }
-export function getPrompt(operation: Operation) {
+export function getPrompt(operation: PromptOperation) {
   return overrides[operation] ?? operations[operation].template;
 }
 export async function setPrompt(
-  operation: Operation,
+  operation: PromptOperation,
   value: string | undefined,
 ) {
   await invoke("ai_save_prompt", { operation, template: value ?? null });
@@ -130,7 +141,7 @@ export function resolvePrompt(
   return resolveTemplate(operation, getPrompt(operation), context);
 }
 export function resolveTemplate(
-  operation: Operation,
+  operation: PromptOperation,
   template: string,
   context: Record<string, string>,
 ) {

@@ -10,6 +10,7 @@ use tokio::sync::watch;
 
 pub(crate) use openai::generate;
 pub use openai::models;
+pub(crate) use prompts::{PLAYGROUND_ANALYSIS_SYSTEM_PROMPT, playground_analysis};
 pub use prompts::{prompts, resolve, save_prompt};
 pub(crate) use providers::config;
 pub use providers::{Provider, ProviderInput, clear_default, delete, providers, save};

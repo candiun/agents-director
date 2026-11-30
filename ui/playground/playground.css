@@ -204,6 +204,20 @@
   flex-basis: 100%;
   color: var(--muted);
 }
+.playground-criteria {
+  display: flex;
+  flex: 1 0 100%;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+}
+.playground-criteria textarea {
+  width: 100%;
+}
+.playground-criteria small {
+  font-weight: 400;
+  white-space: pre-wrap;
+}
 .playground-run {
   background: #1769c5;
   color: white;

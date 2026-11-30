@@ -45,6 +45,17 @@ impl Store {
             .map_err(|e| e.to_string())
     }
 
+    pub(super) fn prompt(&self, operation: &str) -> Result<Option<String>, String> {
+        self.db
+            .query_row(
+                "SELECT template FROM prompts WHERE operation = ?1",
+                [operation],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())
+    }
+
     pub(super) fn save_prompt(
         &self,
         operation: &str,

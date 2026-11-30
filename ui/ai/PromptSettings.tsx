@@ -8,7 +8,7 @@ import {
   operations,
   resolveTemplate,
   setPrompt,
-  type Operation,
+  type PromptOperation,
 } from "./aiPrompts";
 
 const variableDescriptions: Record<string, string> = {
@@ -28,7 +28,7 @@ export function PromptSettings({
   hidden: boolean;
   onDirtyChange: (dirty: boolean) => void;
 }) {
-  const [operation, setOperation] = useState<Operation>("improve");
+  const [operation, setOperation] = useState<PromptOperation>("improve");
   const [prompt, setPromptText] = useState(() => getPrompt("improve"));
   const [showDefault, setShowDefault] = useState(false);
   const [promptsLoaded, setPromptsLoaded] = useState(false);
@@ -92,7 +92,7 @@ export function PromptSettings({
       <div className="prompt-layout">
         <nav className="prompt-list" aria-label="Built-in prompts">
           <h3>Built-in prompts</h3>
-          {(Object.keys(operations) as Operation[]).map((key) => (
+          {(Object.keys(operations) as PromptOperation[]).map((key) => (
             <button
               key={key}
               disabled={!promptsLoaded || busy}
@@ -169,7 +169,10 @@ export function PromptSettings({
               <button onClick={() => setShowDefault(false)}>Close</button>
             </div>
           )}
-          <div className="prompt-variable-section">
+          <div
+            className="prompt-variable-section"
+            hidden={operations[operation].variables.length === 0}
+          >
             <strong>Available variables</strong>
             <div className="prompt-variables">
               {operations[operation].variables.map((variable) => (

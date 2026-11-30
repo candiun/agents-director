@@ -31,6 +31,14 @@ Compare two instruction variants with a shared task and context.
 
 ![Highlighted differences between instruction variants](media/screenshots/playground-diff.png)
 
+Analyze a pass to compare the responses, inspect supporting evidence, and record your own preference. The assessment covers one pass and does not establish causation.
+
+![Playground analysis summary with a task-specific assessment](media/screenshots/playground-analysis-summary.png)
+
+![Expanded analysis finding with response evidence](media/screenshots/playground-analysis-details.png)
+
+![Side-by-side comparison of response behaviors and evidence](media/screenshots/playground-analysis-side-by-side.png)
+
 ### Compose with references
 
 Keep a source beside your draft and choose where to insert a passage.

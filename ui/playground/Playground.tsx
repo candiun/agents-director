@@ -21,6 +21,7 @@ import {
   Library,
   LockKeyhole,
   LoaderCircle,
+  ListChecks,
   MessageSquare,
   MoreHorizontal,
   PanelLeft,
@@ -56,6 +57,8 @@ import { ReferencePreview } from "./ReferencePreview";
 import { ReferenceChangesDialog } from "./ReferenceChangesDialog";
 import { useReferenceChanges } from "./useReferenceChanges";
 import { RenderedResponse } from "./RenderedResponse";
+import { AnalysisInspector } from "./AnalysisInspector";
+import { parseAnalysis } from "./analysisValidation";
 import { TemplateMenu } from "../shared/TemplateMenu";
 import { preferences, updatePreferences } from "../settings/preferences";
 import { PlaygroundIntroduction } from "./PlaygroundIntroduction";
@@ -151,16 +154,6 @@ function updateResponse(
           : payload.text,
   };
 }
-type Finding = {
-  title: string;
-  a: string;
-  b: string;
-  excerptA: string;
-  excerptB: string;
-  instructionA: string;
-  instructionB: string;
-  hypothesis: string;
-};
 type Pass = {
   id: string;
   instructions: Pair<string>;
@@ -169,6 +162,10 @@ type Pass = {
   provider: Provider;
   responses: Pair<Response>;
   analysis?: Response;
+  analysisRequest?: Response & { criteria: string };
+  analysisCriteria?: string;
+  criteria: string;
+  preference?: "a" | "equal" | "b";
 };
 type View = "instruction" | "response" | `reference:${string}`;
 
@@ -229,6 +226,8 @@ function Workspace({
     false,
   ]);
   const [task, setTask] = useState("");
+  const [criteria, setCriteria] = useState("");
+  const [showCriteria, setShowCriteria] = useState(false);
   const [providers, setProviders] = useState<Provider[]>([]);
   const [providerId, setProviderId] = useState<number>();
   const [passes, setPasses] = useState<Pass[]>([]);
@@ -464,14 +463,43 @@ function Workspace({
           cancelledRequests.current.delete(payload.id);
         }
         setPasses((items) =>
-          items.map((item) => ({
-            ...item,
-            analysis:
-              item.analysis && updateResponse(item.analysis, payload, now),
-            responses: item.responses.map((response) =>
-              updateResponse(response, payload, now),
-            ) as Pair<Response>,
-          })),
+          items.map((item) => {
+            const request = item.analysisRequest && {
+              ...item.analysisRequest,
+              ...updateResponse(item.analysisRequest, payload, now),
+            };
+            if (
+              request &&
+              request.id === payload.id &&
+              request.status === "Completed"
+            ) {
+              const valid = parseAnalysis(request.text, item.instructions, [
+                item.responses[0].text,
+                item.responses[1].text,
+              ]);
+              return valid
+                ? {
+                    ...item,
+                    analysis: request,
+                    analysisCriteria: request.criteria,
+                    analysisRequest: undefined,
+                  }
+                : {
+                    ...item,
+                    analysisRequest: {
+                      ...request,
+                      status: "Analysis returned an invalid format. Try again.",
+                    },
+                  };
+            }
+            return {
+              ...item,
+              analysisRequest: request,
+              responses: item.responses.map((response) =>
+                updateResponse(response, payload, now),
+              ) as Pair<Response>,
+            };
+          }),
         );
       },
     )
@@ -705,7 +733,15 @@ function Workspace({
     );
   }
   function navigateEvidence(index: 0 | 1, excerpt: string) {
-    if (!pass || !excerpt || !pass.responses[index].text.includes(excerpt))
+    if (
+      !pass ||
+      !excerpt ||
+      pass.responses[index].text.indexOf(excerpt) < 0 ||
+      pass.responses[index].text.indexOf(
+        excerpt,
+        pass.responses[index].text.indexOf(excerpt) + 1,
+      ) >= 0
+    )
       return;
     show(index, "response");
     setRawResponses(
@@ -728,7 +764,15 @@ function Workspace({
     );
   }
   function navigateInstruction(index: 0 | 1, excerpt: string) {
-    if (!pass || !excerpt || !pass.instructions[index].includes(excerpt))
+    if (
+      !pass ||
+      !excerpt ||
+      pass.instructions[index].indexOf(excerpt) < 0 ||
+      pass.instructions[index].indexOf(
+        excerpt,
+        pass.instructions[index].indexOf(excerpt) + 1,
+      ) >= 0
+    )
       return;
     setShowInputs(true);
     requestAnimationFrame(() =>
@@ -758,6 +802,7 @@ function Workspace({
       instructions: [...instructions],
       task,
       references: included,
+      criteria: pass?.criteria ?? criteria,
       provider: { ...provider },
       responses: requestIds.map((requestId) => ({
         id: requestId,
@@ -803,7 +848,7 @@ function Workspace({
     }
   }
   async function analyze() {
-    if (!pass || pass.analysis?.status === "Running") return;
+    if (!pass || pass.analysisRequest?.status === "Running") return;
     const requestId = crypto.randomUUID();
     const startedAt = Date.now();
     const prompt = JSON.stringify({
@@ -816,6 +861,9 @@ function Workspace({
       })),
       responseA: pass.responses[0].text,
       responseB: pass.responses[1].text,
+      evaluationCriteria: pass.criteria,
+      executionLimitations:
+        "Responses are text only; generated code was not executed or tested.",
     });
     activeRequests.current.add(requestId);
     setPasses((items) =>
@@ -823,11 +871,12 @@ function Workspace({
         item.id === pass.id
           ? {
               ...item,
-              analysis: {
+              analysisRequest: {
                 id: requestId,
                 text: "",
                 status: "Running",
                 startedAt,
+                criteria: pass.criteria,
               },
             }
           : item,
@@ -846,65 +895,17 @@ function Workspace({
       activeRequests.current.delete(requestId);
       setPasses((items) =>
         items.map((item) =>
-          item.id === pass.id && item.analysis?.id === requestId
+          item.id === pass.id && item.analysisRequest?.id === requestId
             ? {
                 ...item,
-                analysis: { ...item.analysis, status: String(reason) },
+                analysisRequest: {
+                  ...item.analysisRequest,
+                  status: String(reason),
+                },
               }
             : item,
         ),
       );
-    }
-  }
-  let findings: Finding[] | undefined;
-  if (pass?.analysis?.status === "Completed") {
-    try {
-      const value: unknown = JSON.parse(pass.analysis.text);
-      if (
-        Array.isArray(value) &&
-        value.every(
-          (item: unknown) =>
-            typeof item === "object" &&
-            item !== null &&
-            [
-              "title",
-              "a",
-              "b",
-              "excerptA",
-              "excerptB",
-              "instructionA",
-              "instructionB",
-              "hypothesis",
-            ].every(
-              (key) =>
-                typeof (item as Record<string, unknown>)[key] === "string",
-            ),
-        )
-      ) {
-        findings = (value as Finding[]).map((item) => ({
-          ...item,
-          excerptA:
-            item.excerptA && pass.responses[0].text.includes(item.excerptA)
-              ? item.excerptA
-              : "",
-          excerptB:
-            item.excerptB && pass.responses[1].text.includes(item.excerptB)
-              ? item.excerptB
-              : "",
-          instructionA:
-            item.instructionA &&
-            pass.instructions[0].includes(item.instructionA)
-              ? item.instructionA
-              : "",
-          instructionB:
-            item.instructionB &&
-            pass.instructions[1].includes(item.instructionB)
-              ? item.instructionB
-              : "",
-        }));
-      }
-    } catch {
-      /* Invalid provider output is reported below. */
     }
   }
   const stale =
@@ -1413,6 +1414,12 @@ function Workspace({
               <summary>Task</summary>
               <pre>{pass.task}</pre>
             </details>
+            {pass.analysisCriteria !== undefined && (
+              <details>
+                <summary>Analysis evaluation criteria</summary>
+                <pre>{pass.analysisCriteria || "None"}</pre>
+              </details>
+            )}
             {pass.references.map((item) => (
               <details key={item.id}>
                 <summary>{referenceLabel(item)}</summary>
@@ -1441,86 +1448,45 @@ function Workspace({
           </div>
         )}
         <div className="playground-stage">
-          {pass && showAnalysis && pass.analysis && (
-            <aside className="playground-analysis">
-              <button onClick={() => setShowAnalysis(false)}>Close</button>
-              <strong>Key differences</strong>
-              {pass.analysis.status !== "Running" && (
-                <button onClick={() => void analyze()}>
-                  Run analysis again
-                </button>
-              )}
-              {pass.analysis.status === "Running" && (
-                <button
-                  onClick={() => {
-                    cancelledRequests.current.add(pass.analysis!.id);
-                    void library.cancelAI(pass.analysis!.id);
-                  }}
-                >
-                  Stop analysis
-                </button>
-              )}
-              {pass.analysis.status === "Completed" ? (
-                findings?.length ? (
-                  findings.map((item, index) => (
-                    <details key={index}>
-                      <summary>{item.title}</summary>
-                      <p>A: {item.a}</p>
-                      <p>B: {item.b}</p>
-                      {item.excerptA && (
-                        <blockquote>
-                          <button
-                            onClick={() => navigateEvidence(0, item.excerptA)}
-                          >
-                            A: {item.excerptA}
-                          </button>
-                        </blockquote>
-                      )}
-                      {item.excerptB && (
-                        <blockquote>
-                          <button
-                            onClick={() => navigateEvidence(1, item.excerptB)}
-                          >
-                            B: {item.excerptB}
-                          </button>
-                        </blockquote>
-                      )}
-                      {item.hypothesis && (
-                        <p>Possible instruction influence: {item.hypothesis}</p>
-                      )}
-                      {item.instructionA && (
-                        <blockquote>
-                          <button
-                            onClick={() =>
-                              navigateInstruction(0, item.instructionA)
-                            }
-                          >
-                            Instruction A: {item.instructionA}
-                          </button>
-                        </blockquote>
-                      )}
-                      {item.instructionB && (
-                        <blockquote>
-                          <button
-                            onClick={() =>
-                              navigateInstruction(1, item.instructionB)
-                            }
-                          >
-                            Instruction B: {item.instructionB}
-                          </button>
-                        </blockquote>
-                      )}
-                    </details>
-                  ))
-                ) : findings ? (
-                  <p>No differences reported by the analysis.</p>
-                ) : (
-                  <p>Analysis returned an invalid format.</p>
+          {pass && showAnalysis && (pass.analysis || pass.analysisRequest) && (
+            <AnalysisInspector
+              key={pass.analysis?.id ?? pass.id}
+              result={
+                pass.analysis &&
+                parseAnalysis(pass.analysis.text, pass.instructions, [
+                  pass.responses[0].text,
+                  pass.responses[1].text,
+                ])
+              }
+              status={
+                pass.analysisRequest?.status ?? pass.analysis?.status ?? ""
+              }
+              outdated={
+                pass.analysis !== undefined &&
+                pass.analysisCriteria !== pass.criteria
+              }
+              preference={pass.preference}
+              onPreference={(preference) =>
+                setPasses((items) =>
+                  items.map((item) =>
+                    item.id === pass.id ? { ...item, preference } : item,
+                  ),
                 )
-              ) : (
-                <p>{pass.analysis.status}</p>
-              )}
-            </aside>
+              }
+              onClose={() => setShowAnalysis(false)}
+              onRefresh={() => void analyze()}
+              onCancel={() => {
+                if (pass.analysisRequest) {
+                  cancelledRequests.current.add(pass.analysisRequest.id);
+                  void library.cancelAI(pass.analysisRequest.id);
+                }
+              }}
+              onEvidence={(index, source, excerpt) =>
+                source === "response"
+                  ? navigateEvidence(index, excerpt)
+                  : navigateInstruction(index, excerpt)
+              }
+            />
           )}
           <div className="playground-panes" ref={panes}>
             {([0, 1] as const).map((index) => {
@@ -1956,6 +1922,38 @@ function Workspace({
               onChange={(event) => setTask(event.target.value)}
               placeholder="Describe what both candidates should accomplish…"
             />
+            {showCriteria && (
+              <label className="playground-criteria">
+                Evaluation criteria (optional)
+                <textarea
+                  value={pass?.criteria ?? criteria}
+                  onChange={(event) => {
+                    const value = event.target.value;
+                    setCriteria(value);
+                    if (pass)
+                      setPasses((items) =>
+                        items.map((item) =>
+                          item.id === pass.id
+                            ? { ...item, criteria: value }
+                            : item,
+                        ),
+                      );
+                  }}
+                  placeholder="What makes a response useful for this task?"
+                />
+                <small>
+                  Only sent to the evaluator, not the candidates. Changes
+                  require a new analysis.
+                </small>
+                {pass?.analysisCriteria !== undefined &&
+                  pass.analysisCriteria !== pass.criteria && (
+                    <small>
+                      Previous analysis criteria:{" "}
+                      {pass.analysisCriteria || "None"}
+                    </small>
+                  )}
+              </label>
+            )}
             <div className="playground-composer-toolbar">
               <label className="playground-provider">
                 <span>
@@ -2006,6 +2004,15 @@ function Workspace({
                 </div>
               </details>
               <span className="playground-spacer" />
+              <button
+                className="icon-action"
+                aria-label="Evaluation criteria"
+                title="Evaluation criteria"
+                aria-expanded={showCriteria}
+                onClick={() => setShowCriteria((value) => !value)}
+              >
+                <ListChecks size={16} />
+              </button>
               <span title={!pass ? "Run a comparison first." : undefined}>
                 <button
                   className="playground-analyze playground-primary"
@@ -2014,27 +2021,32 @@ function Workspace({
                     (!pass.responses.every(
                       (response) => response.status === "Completed",
                     ) &&
-                      !pass.analysis)
+                      !pass.analysis &&
+                      !pass.analysisRequest)
                   }
                   aria-label={
-                    pass?.analysis ? "Differences" : "Analyze differences"
+                    pass?.analysis || pass?.analysisRequest
+                      ? "Differences"
+                      : "Analyze differences"
                   }
                   title={
                     !pass
                       ? "Run a comparison first."
-                      : pass.analysis
+                      : pass.analysis || pass.analysisRequest
                         ? "Show or hide analysis"
                         : "Analyze differences"
                   }
                   onClick={() =>
-                    pass?.analysis
+                    pass?.analysis || pass?.analysisRequest
                       ? setShowAnalysis((value) => !value)
                       : void analyze()
                   }
                 >
                   <Sparkles size={15} />
                   <span>
-                    {pass?.analysis ? "Differences" : "Analyze differences"}
+                    {pass?.analysis || pass?.analysisRequest
+                      ? "Differences"
+                      : "Analyze differences"}
                   </span>
                 </button>
               </span>

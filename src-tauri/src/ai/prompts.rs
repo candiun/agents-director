@@ -1,6 +1,12 @@
 use super::{MAX_RESPONSE, store::Store};
 use std::{collections::HashMap, path::Path};
 
+pub(crate) const PLAYGROUND_ANALYSIS_SYSTEM_PROMPT: &str =
+    include_str!("../../../templates/playground-analysis-system-prompt.txt");
+const PLAYGROUND_ANALYSIS_DEFAULT_PROMPT: &str =
+    include_str!("../../../templates/playground-analysis-prompt.txt");
+const PLAYGROUND_ANALYSIS_OPERATION: &str = "playground_analysis";
+
 fn prompt_variables(
     operation: &str,
 ) -> Result<(&'static [&'static str], &'static [&'static str]), String> {
@@ -33,6 +39,7 @@ fn prompt_variables(
             &["document", "document_name", "user_instruction"],
             &["document", "user_instruction"],
         )),
+        PLAYGROUND_ANALYSIS_OPERATION => Ok((&[], &[])),
         _ => Err("Unknown AI operation.".into()),
     }
 }
@@ -49,6 +56,43 @@ pub fn save_prompt(root: &Path, operation: &str, template: Option<String>) -> Re
     }
 
     Store::open(root)?.save_prompt(operation, template)
+}
+
+pub(crate) fn playground_analysis(root: &Path, input: &str) -> Result<String, String> {
+    if input.trim().is_empty() || input.len() > MAX_RESPONSE {
+        return Err("Comparison input is empty or too large.".into());
+    }
+    let comparison = input.trim();
+    if !comparison.starts_with('{')
+        || serde_json::from_str::<serde::de::IgnoredAny>(comparison).is_err()
+    {
+        return Err("Comparison input must be a valid JSON object.".into());
+    }
+
+    let guidance = Store::open(root)?
+        .prompt(PLAYGROUND_ANALYSIS_OPERATION)?
+        .unwrap_or_else(|| PLAYGROUND_ANALYSIS_DEFAULT_PROMPT.to_owned());
+    let guidance =
+        serde_json::to_string(&guidance).map_err(|_| "Unable to encode evaluation guidance.")?;
+    const PREFIX: &str = r#"{"evaluationGuidance":"#;
+    const COMPARISON: &str = r#","comparison":"#;
+    let prompt_len = PREFIX
+        .len()
+        .saturating_add(guidance.len())
+        .saturating_add(COMPARISON.len())
+        .saturating_add(comparison.len())
+        .saturating_add(1);
+    if prompt_len.saturating_add(PLAYGROUND_ANALYSIS_SYSTEM_PROMPT.len()) > MAX_RESPONSE {
+        return Err("Comparison input is empty or too large.".into());
+    }
+
+    let mut prompt = String::with_capacity(prompt_len);
+    prompt.push_str(PREFIX);
+    prompt.push_str(&guidance);
+    prompt.push_str(COMPARISON);
+    prompt.push_str(comparison);
+    prompt.push('}');
+    Ok(prompt)
 }
 
 pub fn resolve(
