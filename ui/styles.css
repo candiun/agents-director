@@ -1067,6 +1067,66 @@ dialog select {
   max-height: 90vh;
   overflow: auto;
 }
+.source-dialog-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.source-dialog-header > div {
+  flex: 1;
+  min-width: 0;
+}
+.source-dialog-header h2 {
+  margin: 0 0 2px;
+}
+.source-dialog-header p {
+  margin: 0;
+  color: var(--muted);
+}
+.source-dialog-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 8px;
+  color: #1769dc;
+  background: #1769dc1a;
+}
+.source-dialog-url {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 20px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--muted);
+}
+.source-dialog-url:focus-within {
+  outline: 2px solid #2468a2;
+  outline-offset: 1px;
+}
+.source-dialog-url input {
+  min-width: 0;
+  width: 100%;
+  padding: 9px 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.source-dialog .primary,
+:root[data-theme="dark"] .source-dialog .primary {
+  background: #1769dc;
+  border-color: #1769dc;
+  color: #fff;
+}
+.source-dialog .primary:hover:enabled,
+:root[data-theme="dark"] .source-dialog .primary:hover:enabled {
+  background: #115cc7;
+}
 .source-dialog h3 {
   margin-bottom: 4px;
 }

@@ -16,7 +16,7 @@ Agents Director is early-stage software targeting macOS, Linux, and Windows. Cro
 - Open and edit Markdown files from your computer, with tabs, draft recovery, and handling for changes made outside the app.
 - Keep complete instructions as blueprints and reusable passages as snippets. Fork an item to make a separate copy, or export it to a project.
 - Compose a document with references alongside it. Pick passages to insert, collect them temporarily, or save them as snippets.
-- Compare two versions of your instructions in the Playground. Give both the same task and reference files, inspect their responses, and revisit earlier passes during the session.
+- Compare two versions of your instructions in the Playground. Give both the same task and reference files, inspect their responses, and revisit earlier passes during the session. When a reference changes on disk, choose whether to update its temporary copy.
 - Browse the SkillMD catalog and preview Markdown from GitHub for ideas.
 - Review AI-generated edits and choose which changes to apply. Connect a remote provider or use a local model through an OpenAI-compatible endpoint.
 - Explore a document outline, word counts, estimated tokens, and token distribution by section.
@@ -93,7 +93,7 @@ npm run lint:rust       # Rust Clippy
 npm run desktop:build   # Package the desktop application
 ```
 
-See [UI architecture](ui/ARCHITECTURE.md) for frontend boundaries, [PLAN.md](PLAN.md) for remaining work, and [release and CI documentation](docs/releasing.md) for build and release procedures.
+See [UI architecture](ui/ARCHITECTURE.md) for frontend boundaries, [screenshot capture](docs/screenshots.md) for updating README images, [PLAN.md](PLAN.md) for remaining work, and [release and CI documentation](docs/releasing.md) for build and release procedures.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidance, [SECURITY.md](SECURITY.md) for vulnerability reporting, and [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) for community expectations. Agents Director is licensed under the [MIT License](LICENSE).
 

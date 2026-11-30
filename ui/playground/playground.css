@@ -37,6 +37,17 @@
   border-right: 1px solid var(--line);
   gap: 8px;
 }
+.playground-sidebar.drop-active,
+.playground-drop-zone.drop-active,
+.playground-setup-candidates > section.drop-active,
+.playground-pane.drop-active {
+  outline: 2px solid #2878c8;
+  outline-offset: -2px;
+}
+.playground-setup-candidates > section.drop-active:nth-child(2),
+.playground-pane.drop-active[data-pane="1"] {
+  outline-color: #8967bb;
+}
 .playground-sidebar input:not([type="checkbox"]) {
   width: 100%;
   padding: 5px;
@@ -156,6 +167,9 @@
   overflow: auto;
   padding: 16px;
   overflow-wrap: anywhere;
+}
+.playground-response > .empty-state {
+  min-height: 100%;
 }
 .playground-response pre {
   white-space: pre-wrap;
@@ -1022,21 +1036,6 @@
   background: transparent;
   padding: 5px;
 }
-.playground-segment {
-  display: flex;
-  flex: none;
-  border-radius: 6px;
-  background: #8297b21c;
-  padding: 2px;
-}
-.playground-segment button {
-  border: 0;
-  background: transparent;
-  padding: 4px 7px;
-}
-.playground-segment button[aria-pressed="true"] {
-  box-shadow: 0 1px 3px #162a4820;
-}
 .playground-pass-select {
   display: flex;
   align-items: center;
@@ -1147,6 +1146,42 @@
   color: var(--muted);
   font-size: 10px;
   white-space: nowrap;
+}
+.playground-reference-status {
+  flex: none;
+  color: var(--muted);
+  font-size: 10px;
+  white-space: nowrap;
+}
+.playground-reference-status.unavailable {
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+}
+.playground-reference-changes-dialog {
+  width: min(480px, 90vw);
+  max-height: 80vh;
+}
+.playground-reference-changes-dialog > p {
+  color: var(--muted);
+}
+.playground-reference-changes-list {
+  max-height: 35vh;
+  overflow: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.playground-reference-changes-list li {
+  padding: 7px 0;
+  border-bottom: 1px solid var(--line);
+}
+.playground-reference-changes-list strong,
+.playground-reference-changes-list small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.playground-reference-changes-list small {
+  color: var(--muted);
 }
 .playground-reference .icon-action {
   opacity: 0;
@@ -1327,7 +1362,7 @@
   gap: 3px;
   width: 100%;
   margin-top: 8px;
-  padding: 8px;
+  padding: 14px 8px;
   border: 1px dashed var(--line);
   background: transparent;
   color: var(--muted);
@@ -1335,7 +1370,7 @@
 }
 .playground-sidebar-drop.empty {
   justify-content: center;
-  min-height: 115px;
+  min-height: 127px;
 }
 .playground-sidebar-drop small {
   font-size: 10px;
@@ -1349,16 +1384,34 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 9px;
+  gap: 8px;
   padding: 18px;
   text-align: center;
   color: var(--muted);
 }
+.playground-candidate-illustration {
+  position: relative;
+  display: inline-flex;
+  margin-bottom: 7px;
+  color: var(--muted);
+}
+.playground-candidate-illustration svg:last-child {
+  position: absolute;
+  right: -6px;
+  bottom: -3px;
+  box-sizing: content-box;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--playground-blue);
+}
 .playground-candidate-empty strong {
   color: var(--text);
+  font-size: 13px;
 }
 .playground-candidate-empty small {
-  max-width: 210px;
+  max-width: 260px;
 }
 .playground-candidate-empty > div {
   display: flex;
@@ -1367,7 +1420,20 @@
   gap: 5px;
 }
 .playground-candidate-empty button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   font-size: 11px;
+}
+.playground-candidate-primary {
+  margin-top: 7px;
+}
+.playground-candidate-primary .playground-primary {
+  min-width: 150px;
+}
+.playground-candidate-remote {
+  color: var(--playground-blue);
 }
 .playground-editor-container:not([hidden]) {
   display: flex;
@@ -1400,18 +1466,6 @@
   .playground-toolbar .playground-session-title,
   .playground-heading-icon {
     display: none;
-  }
-  .playground-segment button {
-    font-size: 0;
-  }
-  .playground-segment button::before {
-    font-size: 11px;
-  }
-  .playground-segment button:first-child::before {
-    content: "I";
-  }
-  .playground-segment button:last-child::before {
-    content: "R";
   }
   .playground-pass-select select {
     max-width: 75px;

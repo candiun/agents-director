@@ -9,6 +9,8 @@
 
 ## UI/UX principles
 
+For concrete interface patterns and current design decisions, see [docs/interface-design.md](docs/interface-design.md).
+
 ### Product thinking
 
 Think through the user's objective before designing the interface. Understand what the user wants to accomplish, how frequently they will perform the action, and what information they need at each stage. Optimize complete workflows rather than individual screens in isolation.

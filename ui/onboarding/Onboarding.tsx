@@ -1,5 +1,13 @@
 import { useEffect, useRef } from "react";
-import { Blocks, Check, FileText, Library, Sparkles, X } from "lucide-react";
+import {
+  Blocks,
+  Check,
+  FileText,
+  FlaskConical,
+  Library,
+  Sparkles,
+  X,
+} from "lucide-react";
 
 export const sampleBlueprint = `# Project instructions\n\n## Architecture\n\nKeep changes within the existing feature boundaries.\n\n## Coding conventions\n\nUse clear names and follow nearby patterns.\n\n## Verification\n\nAdd the checks this project needs here.\n`;
 
@@ -83,6 +91,11 @@ export function Welcome({
           <FileText size={19} />
           <strong>References</strong>
           <small>Skills, files and your library</small>
+        </span>
+        <span>
+          <FlaskConical size={19} />
+          <strong>Playground</strong>
+          <small>Compare two instruction versions on the same task</small>
         </span>
       </div>
       <div className="onboarding-actions">

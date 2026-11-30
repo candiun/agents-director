@@ -1,7 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ask, open } from "@tauri-apps/plugin-dialog";
-import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import {
   Check,
   ArrowLeft,
@@ -14,12 +14,14 @@ import {
   FolderOpen,
   FolderSearch,
   GitCompareArrows,
+  Globe,
   History,
   Info,
   Layers,
   Library,
   LockKeyhole,
   LoaderCircle,
+  MessageSquare,
   MoreHorizontal,
   PanelLeft,
   PanelRight,
@@ -51,6 +53,8 @@ import {
 import type { Provider } from "../ai/types";
 import { ReferenceTree, type Reference } from "./ReferenceTree";
 import { ReferencePreview } from "./ReferencePreview";
+import { ReferenceChangesDialog } from "./ReferenceChangesDialog";
+import { useReferenceChanges } from "./useReferenceChanges";
 import { RenderedResponse } from "./RenderedResponse";
 import { TemplateMenu } from "../shared/TemplateMenu";
 import { preferences, updatePreferences } from "../settings/preferences";
@@ -61,6 +65,8 @@ import {
   showFileInManager,
   showFileInManagerLabel,
 } from "../shared/fileActions";
+
+type DropTarget = "shared" | "0" | "1";
 
 type Pair<T> = [T, T];
 type SetupStep = 0 | 1 | 2 | 3;
@@ -164,12 +170,7 @@ type Pass = {
   responses: Pair<Response>;
   analysis?: Response;
 };
-type View =
-  | "instruction"
-  | "response"
-  | "other-instruction"
-  | "other-response"
-  | `reference:${string}`;
+type View = "instruction" | "response" | `reference:${string}`;
 
 function Workspace({
   entries,
@@ -276,14 +277,24 @@ function Workspace({
   const activeRequests = useRef(new Set<string>());
   const cancelledRequests = useRef(new Set<string>());
   const disposed = useRef(false);
-  const dropHandler = useRef<(paths: string[], x: number, y: number) => void>(
+  const [dropTarget, setDropTarget] = useState<DropTarget>();
+  const dropHandler = useRef<(paths: string[], target: DropTarget) => void>(
     () => {},
   );
   const [exportText, setExportText] = useState<string>();
   const [saveBlueprint, setSaveBlueprint] = useState<string>();
   const pass = passes.find((item) => item.id === selected);
+  const passRunning = pass?.responses.some(
+    (response) => response.status === "Running",
+  );
   const running = passes.some((item) =>
     item.responses.some((response) => response.status === "Running"),
+  );
+  const referenceChanges = useReferenceChanges(
+    references,
+    setReferences,
+    desktop,
+    running,
   );
   const provider = providers.find((item) => item.id === providerId);
   const canRun =
@@ -355,12 +366,26 @@ function Workspace({
     let stop: (() => void) | undefined;
     void getCurrentWebview()
       .onDragDropEvent(({ payload }) => {
-        if (payload.type === "drop")
-          dropHandler.current(
-            payload.paths,
-            payload.position.x / window.devicePixelRatio,
-            payload.position.y / window.devicePixelRatio,
-          );
+        if (payload.type === "leave") {
+          setDropTarget(undefined);
+          return;
+        }
+        // shortcut: Wry 0.57 reports macOS drag positions in points, revisit when upgrading Wry.
+        const { x, y } = /mac/i.test(navigator.platform)
+          ? payload.position
+          : payload.position.toLogical(window.devicePixelRatio);
+        const element = document.elementFromPoint(x, y);
+        const zone = element?.closest<HTMLElement>("[data-playground-drop]");
+        const target =
+          zone && workspaceRef.current?.contains(zone)
+            ? (zone.dataset.playgroundDrop as DropTarget)
+            : undefined;
+        if (payload.type === "drop") {
+          setDropTarget(undefined);
+          if (target) dropHandler.current(payload.paths, target);
+        } else {
+          setDropTarget(target);
+        }
       })
       .then((unlisten) => {
         if (disposed) unlisten();
@@ -369,6 +394,7 @@ function Workspace({
       .catch((reason) => setError(String(reason)));
     return () => {
       disposed = true;
+      setDropTarget(undefined);
       stop?.();
     };
   }, [active]);
@@ -559,19 +585,17 @@ function Workspace({
     }
   }
 
-  dropHandler.current = (paths, x, y) => {
-    const target = document.elementFromPoint(x, y);
-    const pane = target?.closest<HTMLElement>(".playground-pane");
-    const sidebar = target?.closest(
-      ".playground-sidebar, .playground-drop-zone",
-    );
-    if (!pane && !sidebar) return;
+  dropHandler.current = (paths, target) => {
     void (async () => {
       try {
         const result = await library.importPlaygroundPaths(paths);
-        if (pane) {
-          const index = Number(pane.dataset.pane);
-          if (result.files.length !== 1 || result.skipped_binary)
+        if (target !== "shared") {
+          const index = Number(target);
+          if (
+            result.files.length !== 1 ||
+            result.skipped_binary ||
+            result.files[0]?.root !== null
+          )
             throw new Error("Drop one text file into a candidate editor.");
           if (
             currentInstructions.current[index] &&
@@ -583,6 +607,7 @@ function Workspace({
             result.files[0]!.content,
             result.files[0]!.relative_path,
           );
+          show(index, "instruction");
         } else {
           setReferences((previous) => [
             ...previous,
@@ -635,31 +660,6 @@ function Workspace({
         throw new Error("The selected item contains no supported text file.");
       const files = result.files.map(referenceFromSnapshot);
       setReferences((previous) => [...previous, ...files]);
-    }
-  }
-  async function refresh(item: Reference) {
-    try {
-      if (!item.source) return;
-      const content =
-        item.source.kind === "file"
-          ? await library.refreshPlaygroundSource(item.source.path)
-          : item.source.kind === "directory"
-            ? await library.refreshPlaygroundFile(
-                item.source.root,
-                item.source.relative,
-              )
-            : item.source.kind === "remote"
-              ? (await library.previewRemote(item.source.url)).content
-              : (await library.read(item.source.id)).content;
-      setReferences((items) =>
-        items.map((value) =>
-          value.id === item.id
-            ? { ...value, content, revision: (value.revision ?? 0) + 1 }
-            : value,
-        ),
-      );
-    } catch (reason) {
-      setError(String(reason));
     }
   }
   function show(index: number, view: View) {
@@ -922,8 +922,8 @@ function Workspace({
 
   return (
     <div
-      className="playground-layout"
       ref={workspaceRef}
+      className="playground-layout"
       hidden={!active}
       onKeyDownCapture={(event) => {
         if (
@@ -946,7 +946,10 @@ function Workspace({
         }
       }}
     >
-      <aside className="playground-sidebar">
+      <aside
+        className={`playground-sidebar${dropTarget === "shared" ? " drop-active" : ""}`}
+        data-playground-drop="shared"
+      >
         <div className="playground-recent">
           <span>Recent</span>
           {sessions.map((session) => (
@@ -990,6 +993,7 @@ function Workspace({
         <div className="playground-references">
           <ReferenceTree
             references={references}
+            statuses={referenceChanges.statuses}
             tokenCounts={Object.fromEntries(
               references.map((item, index) => [
                 item.id,
@@ -1088,7 +1092,13 @@ function Workspace({
               </p>
               <div className="playground-setup-candidates">
                 {([0, 1] as const).map((index) => (
-                  <section key={index}>
+                  <section
+                    key={index}
+                    data-playground-drop={index}
+                    className={
+                      dropTarget === String(index) ? "drop-active" : ""
+                    }
+                  >
                     <div className="playground-setup-candidate">
                       <span className={`playground-badge candidate-${index}`}>
                         {index === 0 ? "A" : "B"}
@@ -1166,7 +1176,8 @@ function Workspace({
                 sidebar to share them.
               </p>
               <div
-                className="playground-drop-zone"
+                className={`playground-drop-zone${dropTarget === "shared" ? " drop-active" : ""}`}
+                data-playground-drop="shared"
                 role="button"
                 tabIndex={0}
                 onClick={() => void addFiles()}
@@ -1317,25 +1328,6 @@ function Workspace({
             </small>
           )}
           <span className="playground-spacer" />
-          <div
-            className="playground-segment"
-            role="group"
-            aria-label="Show in both panes"
-          >
-            <button
-              aria-pressed={views.every((view) => view === "instruction")}
-              onClick={() => setViews(["instruction", "instruction"])}
-            >
-              Instructions
-            </button>
-            <button
-              aria-pressed={views.every((view) => view === "response")}
-              disabled={!pass}
-              onClick={() => setViews(["response", "response"])}
-            >
-              Responses
-            </button>
-          </div>
           <button
             className="icon-action"
             title="Diff instructions A and B"
@@ -1349,13 +1341,12 @@ function Workspace({
             <GitCompareArrows size={17} />
           </button>
           <label className="playground-pass-select" title="Pass history">
-            <History size={15} />
             <select
               aria-label="Select pass"
               value={selected}
               onChange={(event) => setSelected(event.target.value)}
             >
-              <option value="">No passes</option>
+              {passes.length === 0 && <option value="">No passes</option>}
               {passes.map((item, index) => (
                 <option value={item.id} key={item.id}>
                   Pass {index + 1}
@@ -1364,29 +1355,6 @@ function Workspace({
               ))}
             </select>
           </label>
-          {pass && (
-            <button
-              className="playground-analyze"
-              disabled={
-                !pass.responses.every(
-                  (response) => response.status === "Completed",
-                ) && !pass.analysis
-              }
-              title={
-                pass.analysis ? "Show or hide analysis" : "Analyze differences"
-              }
-              onClick={() =>
-                pass.analysis
-                  ? setShowAnalysis((value) => !value)
-                  : void analyze()
-              }
-            >
-              <Sparkles size={15} />
-              <span>
-                {pass.analysis ? "Differences" : "Analyze differences"}
-              </span>
-            </button>
-          )}
           <button
             className="icon-action"
             aria-label="Pass actions"
@@ -1409,6 +1377,11 @@ function Workspace({
         {error && (
           <p role="alert" className="playground-notice">
             {error} <button onClick={() => setError("")}>Dismiss</button>
+          </p>
+        )}
+        {referenceChanges.error && (
+          <p role="alert" className="playground-notice">
+            {referenceChanges.error}
           </p>
         )}
         {pass && showInputs && (
@@ -1553,9 +1526,10 @@ function Workspace({
             {([0, 1] as const).map((index) => {
               return (
                 <section
-                  className="playground-pane"
+                  className={`playground-pane${dropTarget === String(index) ? " drop-active" : ""}`}
                   key={index}
                   data-pane={index}
+                  data-playground-drop={index}
                   style={{
                     width: `calc(${index === 0 ? paneWidth : 100 - paneWidth}% - 4px)`,
                   }}
@@ -1564,12 +1538,23 @@ function Workspace({
                     <span className={`playground-badge candidate-${index}`}>
                       {index === 0 ? "A" : "B"}
                     </span>
-                    <strong title={candidateNames[index]}>
-                      {candidateNames[index]}
+                    <strong
+                      title={
+                        configured[index] ? candidateNames[index] : undefined
+                      }
+                    >
+                      {configured[index]
+                        ? candidateNames[index]
+                        : "No instructions"}
                     </strong>
-                    <small>
-                      ~{(tokens[index] ?? 0).toLocaleString()} tokens
-                    </small>
+                    {configured[index] && (
+                      <small>
+                        {instructions[index]
+                          ? `~${(tokens[index] ?? 0).toLocaleString()}`
+                          : "0"}{" "}
+                        tokens
+                      </small>
+                    )}
                     <button
                       className="icon-action"
                       aria-label={`Candidate ${index === 0 ? "A" : "B"} actions`}
@@ -1644,36 +1629,14 @@ function Workspace({
                         )
                       );
                     })}
-                    {views[index] === "other-instruction" && (
-                      <button
-                        role="tab"
-                        aria-selected
-                        className="active"
-                        onClick={() => show(index, "other-instruction")}
-                      >
-                        Instructions {index === 0 ? "B" : "A"}
-                      </button>
-                    )}
-                    {views[index] === "other-response" && (
-                      <button
-                        role="tab"
-                        aria-selected
-                        className="active"
-                        onClick={() => show(index, "other-response")}
-                      >
-                        Response {index === 0 ? "B" : "A"}
-                      </button>
-                    )}
-                    {pass && (
-                      <button
-                        role="tab"
-                        aria-selected={views[index] === "response"}
-                        className={views[index] === "response" ? "active" : ""}
-                        onClick={() => show(index, "response")}
-                      >
-                        Response
-                      </button>
-                    )}
+                    <button
+                      role="tab"
+                      aria-selected={views[index] === "response"}
+                      className={views[index] === "response" ? "active" : ""}
+                      onClick={() => show(index, "response")}
+                    >
+                      Response
+                    </button>
                   </div>
                   <div
                     className="playground-instruction"
@@ -1681,38 +1644,38 @@ function Workspace({
                   >
                     {!configured[index] && (
                       <div className="playground-candidate-empty">
-                        <FileText size={28} />
+                        <span
+                          className="playground-candidate-illustration"
+                          aria-hidden="true"
+                        >
+                          <FileText size={42} strokeWidth={1.4} />
+                          <FlaskConical size={16} />
+                        </span>
                         <strong>Choose instructions</strong>
                         <small>
-                          Choose a file, drop it here, or paste instructions.
+                          Choose a file, browse your library, or enter custom
+                          text.
                         </small>
-                        <div>
-                          <button onClick={() => void choose(index)}>
-                            Choose file
-                          </button>
-                          <button onClick={() => setCandidateQuickOpen(index)}>
-                            Library
+                        <div className="playground-candidate-primary">
+                          <button
+                            className="playground-primary"
+                            onClick={() => void choose(index)}
+                          >
+                            <FolderOpen size={15} /> Choose file
                           </button>
                           <button
-                            onClick={() =>
-                              void readText()
-                                .then((text) => {
-                                  if (text) replace(index, text);
-                                })
-                                .catch((reason) => setError(String(reason)))
-                            }
+                            className="playground-candidate-remote"
+                            aria-label="Open remote document"
+                            title="Open remote document"
+                            onClick={() => setRemoteTarget(index)}
                           >
-                            Paste
+                            <Globe size={16} />
                           </button>
-                          {index === 1 && configured[0] && (
-                            <button
-                              onClick={() =>
-                                replace(1, instructions[0], candidateNames[0])
-                              }
-                            >
-                              Duplicate A
-                            </button>
-                          )}
+                        </div>
+                        <div>
+                          <button onClick={() => setCandidateQuickOpen(index)}>
+                            <Library size={15} /> Library
+                          </button>
                           <button
                             onClick={() =>
                               setConfigured(
@@ -1723,7 +1686,7 @@ function Workspace({
                               )
                             }
                           >
-                            Write
+                            <Pencil size={15} /> Custom text
                           </button>
                         </div>
                       </div>
@@ -1765,68 +1728,80 @@ function Workspace({
                       />
                     </div>
                   </div>
-                  {pass &&
-                    ([index, 1 - index] as const).map((candidate, position) => (
-                      <div
-                        className="playground-response"
-                        key={candidate}
-                        hidden={
-                          views[index] !==
-                          (position === 0 ? "response" : "other-response")
-                        }
-                      >
-                        <div className="playground-response-toolbar">
-                          <small>
-                            {pass.responses[candidate]!.status ===
-                              "Running" && (
-                              <LoaderCircle
-                                className="playground-loading"
-                                size={13}
-                              />
-                            )}
-                            {pass.responses[candidate]!.status}
-                            {pass.responses[candidate]!.finishedAt &&
-                              ` · ${((pass.responses[candidate]!.finishedAt! - pass.responses[candidate]!.startedAt) / 1000).toFixed(1)}s`}
-                            {pass.responses[candidate]!.usage?.output !==
-                              undefined &&
-                              ` · ${pass.responses[candidate]!.usage!.output} output tokens`}
-                          </small>
-                          <span className="playground-spacer" />
+                  {!pass && views[index] === "response" && (
+                    <div className="empty-state">
+                      <MessageSquare size={26} aria-hidden="true" />
+                      <strong>No response yet</strong>
+                      <span>Run a comparison to see a response here.</span>
+                    </div>
+                  )}
+                  {pass && (
+                    <div
+                      className="playground-response"
+                      hidden={views[index] !== "response"}
+                    >
+                      <div className="playground-response-toolbar">
+                        <small>
+                          {pass.responses[index]!.status === "Running" && (
+                            <LoaderCircle
+                              className="playground-loading"
+                              size={13}
+                            />
+                          )}
+                          {pass.responses[index]!.status}
+                          {pass.responses[index]!.finishedAt &&
+                            ` · ${((pass.responses[index]!.finishedAt! - pass.responses[index]!.startedAt) / 1000).toFixed(1)}s`}
+                          {pass.responses[index]!.usage?.output !== undefined &&
+                            ` · ${pass.responses[index]!.usage!.output} output tokens`}
+                        </small>
+                        <span className="playground-spacer" />
+                        <button
+                          className="icon-action"
+                          aria-label="Copy response"
+                          title="Copy response"
+                          disabled={passRunning}
+                          onClick={() =>
+                            void writeText(pass.responses[index]!.text).catch(
+                              (reason) => setError(String(reason)),
+                            )
+                          }
+                        >
+                          <Copy size={15} />
+                        </button>
+                        <button
+                          className="icon-action"
+                          disabled={passRunning}
+                          aria-label={
+                            rawResponses[index]
+                              ? "Show rendered Markdown"
+                              : "Show Markdown source"
+                          }
+                          title={
+                            rawResponses[index]
+                              ? "Show rendered Markdown"
+                              : "Show Markdown source"
+                          }
+                          onClick={() =>
+                            setRawResponses(
+                              (previous) =>
+                                previous.map((value, i) =>
+                                  i === index ? !value : value,
+                                ) as Pair<boolean>,
+                            )
+                          }
+                        >
+                          <CodeXml size={15} />
+                        </button>
+                        {passRunning ? (
                           <button
                             className="icon-action"
-                            aria-label="Copy response"
-                            title="Copy response"
-                            onClick={() =>
-                              void writeText(
-                                pass.responses[candidate]!.text,
-                              ).catch((reason) => setError(String(reason)))
-                            }
+                            aria-label="Response details"
+                            title="Response details"
+                            disabled
                           >
-                            <Copy size={15} />
+                            <Info size={15} />
                           </button>
-                          <button
-                            className="icon-action"
-                            aria-label={
-                              rawResponses[index]
-                                ? "Show rendered Markdown"
-                                : "Show Markdown source"
-                            }
-                            title={
-                              rawResponses[index]
-                                ? "Show rendered Markdown"
-                                : "Show Markdown source"
-                            }
-                            onClick={() =>
-                              setRawResponses(
-                                (previous) =>
-                                  previous.map((value, i) =>
-                                    i === index ? !value : value,
-                                  ) as Pair<boolean>,
-                              )
-                            }
-                          >
-                            <CodeXml size={15} />
-                          </button>
+                        ) : (
                           <details className="playground-info">
                             <summary
                               aria-label="Response details"
@@ -1838,44 +1813,42 @@ function Workspace({
                               Provider-reported usage
                               <br />
                               Input:{" "}
-                              {pass.responses[candidate]!.usage?.input ??
+                              {pass.responses[index]!.usage?.input ??
                                 "Unavailable"}
                               <br />
                               Output:{" "}
-                              {pass.responses[candidate]!.usage?.output ??
+                              {pass.responses[index]!.usage?.output ??
                                 "Unavailable"}
                               <br />
                               Total:{" "}
-                              {pass.responses[candidate]!.usage?.total ??
+                              {pass.responses[index]!.usage?.total ??
                                 "Unavailable"}
                             </div>
                           </details>
-                        </div>
-                        {rawResponses[index] ? (
-                          <textarea
-                            className="playground-raw"
-                            data-response={candidate}
-                            readOnly
-                            value={pass.responses[candidate]!.text}
-                            aria-label={`Response ${candidate === 0 ? "A" : "B"} Markdown`}
-                          />
-                        ) : (
-                          <RenderedResponse
-                            text={pass.responses[candidate]!.text}
-                            onError={(reason) => setError(String(reason))}
-                          />
                         )}
                       </div>
-                    ))}
-                  <div
-                    className="playground-response"
-                    hidden={views[index] !== "other-instruction"}
-                  >
-                    <small>
-                      Instruction {index === 0 ? "B" : "A"} · Read-only
-                    </small>
-                    <pre>{instructions[1 - index]}</pre>
-                  </div>
+                      {!pass.responses[index]!.text &&
+                      pass.responses[index]!.status !== "Running" ? (
+                        <div className="empty-state">
+                          <MessageSquare size={26} aria-hidden="true" />
+                          <strong>No response</strong>
+                        </div>
+                      ) : rawResponses[index] ? (
+                        <textarea
+                          className="playground-raw"
+                          data-response={index}
+                          readOnly
+                          value={pass.responses[index]!.text}
+                          aria-label={`Response ${index === 0 ? "A" : "B"} Markdown`}
+                        />
+                      ) : (
+                        <RenderedResponse
+                          text={pass.responses[index]!.text}
+                          onError={(reason) => setError(String(reason))}
+                        />
+                      )}
+                    </div>
+                  )}
                   {referenceTabs[index].map((id) => {
                     const reference = references.find((item) => item.id === id);
                     return (
@@ -2033,6 +2006,38 @@ function Workspace({
                 </div>
               </details>
               <span className="playground-spacer" />
+              <span title={!pass ? "Run a comparison first." : undefined}>
+                <button
+                  className="playground-analyze playground-primary"
+                  disabled={
+                    !pass ||
+                    (!pass.responses.every(
+                      (response) => response.status === "Completed",
+                    ) &&
+                      !pass.analysis)
+                  }
+                  aria-label={
+                    pass?.analysis ? "Differences" : "Analyze differences"
+                  }
+                  title={
+                    !pass
+                      ? "Run a comparison first."
+                      : pass.analysis
+                        ? "Show or hide analysis"
+                        : "Analyze differences"
+                  }
+                  onClick={() =>
+                    pass?.analysis
+                      ? setShowAnalysis((value) => !value)
+                      : void analyze()
+                  }
+                >
+                  <Sparkles size={15} />
+                  <span>
+                    {pass?.analysis ? "Differences" : "Analyze differences"}
+                  </span>
+                </button>
+              </span>
               {running ? (
                 <button
                   onClick={() => {
@@ -2051,10 +2056,10 @@ function Workspace({
                   className="playground-run"
                   disabled={!canRun}
                   onClick={() => void run()}
-                  title="Run comparison (⌘↵)"
+                  title="Compare (⌘↵)"
                   aria-keyshortcuts="Meta+Enter Control+Enter"
                 >
-                  <Play size={14} /> Run comparison
+                  <Play size={14} /> Compare
                 </button>
               )}
             </div>
@@ -2390,13 +2395,13 @@ function Workspace({
                 setReferenceMenu(undefined);
               },
             },
-            ...(referenceMenu.item.source
+            ...(referenceMenu.item.source && !running
               ? [
                   {
                     label: "Refresh from source",
                     icon: RefreshCw,
                     onSelect: () => {
-                      void refresh(referenceMenu.item);
+                      void referenceChanges.refresh(referenceMenu.item);
                       setReferenceMenu(undefined);
                     },
                   },
@@ -2445,55 +2450,11 @@ function Workspace({
           name={`Candidate ${candidateMenu.index === 0 ? "A" : "B"}`}
           x={candidateMenu.x}
           y={candidateMenu.y}
+          width={200}
           onClose={() => setCandidateMenu(undefined)}
           actions={[
             {
-              label: "Choose file…",
-              icon: FolderOpen,
-              onSelect: () => {
-                const index = candidateMenu.index;
-                setCandidateMenu(undefined);
-                void choose(index);
-              },
-            },
-            {
-              label: "Choose from library…",
-              icon: Library,
-              onSelect: () => {
-                setCandidateQuickOpen(candidateMenu.index as 0 | 1);
-                setCandidateMenu(undefined);
-              },
-            },
-            {
-              label: "Open remote document…",
-              icon: Layers,
-              onSelect: () => {
-                setRemoteTarget(candidateMenu.index as 0 | 1);
-                setCandidateMenu(undefined);
-              },
-            },
-            {
-              label: `Inspect instructions ${candidateMenu.index === 0 ? "B" : "A"}`,
-              icon: FileText,
-              onSelect: () => {
-                show(candidateMenu.index, "other-instruction");
-                setCandidateMenu(undefined);
-              },
-            },
-            ...(pass
-              ? [
-                  {
-                    label: `Inspect response ${candidateMenu.index === 0 ? "B" : "A"}`,
-                    icon: FileText,
-                    onSelect: () => {
-                      show(candidateMenu.index, "other-response");
-                      setCandidateMenu(undefined);
-                    },
-                  },
-                ]
-              : []),
-            {
-              label: "Export candidate",
+              label: "Export…",
               icon: Download,
               onSelect: () => {
                 setExportText(instructions[candidateMenu.index]);
@@ -2508,21 +2469,30 @@ function Workspace({
                 setCandidateMenu(undefined);
               },
             },
-            ...(candidateMenu.index === 1
+            ...(configured[candidateMenu.index]
               ? [
                   {
-                    label: "Duplicate A into B",
-                    icon: Copy,
+                    label: "Clear",
+                    icon: Trash2,
                     onSelect: () => {
+                      const index = candidateMenu.index;
                       setCandidateMenu(undefined);
                       void (async () => {
                         if (
-                          !instructions[1] ||
-                          (await ask("Replace candidate B with candidate A?", {
+                          currentInstructions.current[index] &&
+                          !(await ask("Clear this instruction draft?", {
                             kind: "warning",
                           }))
                         )
-                          replace(1, instructions[0], candidateNames[0]);
+                          return;
+                        replace(index, "");
+                        setConfigured(
+                          (previous) =>
+                            previous.map((value, i) =>
+                              i === index ? false : value,
+                            ) as Pair<boolean>,
+                        );
+                        show(index, "instruction");
                       })();
                     },
                   },
@@ -2536,6 +2506,13 @@ function Workspace({
           reference={setupPreview}
           name={setupPreview.name.split(/[\\/]/).pop() || setupPreview.name}
           onClose={() => setSetupPreview(undefined)}
+        />
+      )}
+      {active && referenceChanges.changes.length > 0 && (
+        <ReferenceChangesDialog
+          changes={referenceChanges.changes}
+          onKeep={referenceChanges.keep}
+          onUpdate={() => void referenceChanges.update()}
         />
       )}
     </div>

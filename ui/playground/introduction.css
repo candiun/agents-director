@@ -259,27 +259,16 @@ dialog.playground-introduction[open] {
 .intro-response-body {
   padding: 6px;
 }
-.intro-code {
-  margin: 0;
+.intro-response-placeholder {
   min-height: 98px;
-  padding: 6px;
+  padding: 10px;
+  border: 1px dashed var(--line);
   border-radius: 5px;
-  background: #eaf3ff;
-  color: #29476a;
-  font: 9px/1.35 var(--mono);
-  white-space: pre-wrap;
-}
-.intro-code-b {
-  background: #f0ebfb;
-}
-.intro-code span {
-  color: #714bb5;
+  background: var(--surface);
+  color: var(--muted);
 }
 .intro-differences {
   width: 160px;
-}
-.intro-differences .intro-card-head svg {
-  color: #8753dc;
 }
 .intro-differences .intro-finding {
   padding: 9px;
@@ -411,12 +400,10 @@ dialog.playground-introduction[open] {
   background: var(--surface);
 }
 :root[data-theme="dark"] .intro-drop,
-:root[data-theme="dark"] .intro-flow-steps > div,
-:root[data-theme="dark"] .intro-code {
+:root[data-theme="dark"] .intro-flow-steps > div {
   background: #263b50;
 }
-:root[data-theme="dark"] .intro-flow-steps > div:last-child,
-:root[data-theme="dark"] .intro-code-b {
+:root[data-theme="dark"] .intro-flow-steps > div:last-child {
   background: #3d3252;
 }
 :root[data-theme="dark"] .intro-tree-row.selected,
@@ -428,12 +415,6 @@ dialog.playground-introduction[open] {
 }
 :root[data-theme="dark"] .intro-editor-lines .intro-diff-b {
   background: #314b38;
-}
-:root[data-theme="dark"] .intro-code {
-  color: #d6e5f5;
-}
-:root[data-theme="dark"] .intro-code span {
-  color: #c4a8fa;
 }
 :root[data-theme="dark"] .playground-introduction footer nav button {
   background: #71808f;

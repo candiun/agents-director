@@ -28,6 +28,7 @@ function Branch({
   query,
   views,
   tokenCounts,
+  statuses,
   duplicateNames,
   onOpen,
   onInclude,
@@ -38,6 +39,7 @@ function Branch({
   query: string;
   views: string[];
   tokenCounts: Record<string, number>;
+  statuses?: Record<string, "changed" | "unavailable">;
   duplicateNames: Set<string>;
   onOpen: (id: string) => void;
   onInclude: (ids: string[], included: boolean) => void;
@@ -102,6 +104,7 @@ function Branch({
                 query={query}
                 views={views}
                 tokenCounts={tokenCounts}
+                statuses={statuses}
                 duplicateNames={duplicateNames}
                 onOpen={onOpen}
                 onInclude={onInclude}
@@ -141,6 +144,18 @@ function Branch({
               </small>
             )}
           </button>
+          {statuses?.[item.id] && (
+            <small
+              className={`playground-reference-status ${statuses[item.id]}`}
+              title={
+                statuses[item.id] === "changed"
+                  ? "Changed on disk"
+                  : "Source unavailable"
+              }
+            >
+              {statuses[item.id] === "changed" ? "Changed" : "Unavailable"}
+            </small>
+          )}
           <small className="playground-tree-tokens">
             ~{compact(tokenCounts[item.id] ?? 0)}
           </small>
@@ -171,6 +186,7 @@ export function ReferenceTree({
   search,
   views,
   tokenCounts,
+  statuses,
   onOpen,
   onInclude,
   onContextMenu,
@@ -179,6 +195,7 @@ export function ReferenceTree({
   search: string;
   views: string[];
   tokenCounts: Record<string, number>;
+  statuses?: Record<string, "changed" | "unavailable">;
   onOpen: (id: string) => void;
   onInclude: (ids: string[], included: boolean) => void;
   onContextMenu: (item: Reference, x: number, y: number) => void;
@@ -225,6 +242,7 @@ export function ReferenceTree({
       query={search}
       views={views}
       tokenCounts={tokenCounts}
+      statuses={statuses}
       duplicateNames={duplicateNames}
       onOpen={onOpen}
       onInclude={onInclude}

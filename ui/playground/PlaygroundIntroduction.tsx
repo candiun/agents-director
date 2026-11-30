@@ -11,9 +11,7 @@ import {
   FolderOpen,
   GitCompareArrows,
   History,
-  Layers,
   Play,
-  Sparkles,
   SquarePen,
   X,
 } from "lucide-react";
@@ -33,7 +31,7 @@ const pages = [
   {
     title: "Run both and compare",
     description:
-      "Run the same task with both instruction versions. Compare their independent responses and inspect meaningful differences.",
+      "Choose a provider and run the same task and shared context with both versions. Compare the text responses or request an optional analysis.",
   },
   {
     title: "Iterate and improve",
@@ -131,9 +129,9 @@ function ResponseIllustration() {
   return (
     <div className="intro-comparison">
       <div className="intro-task">
-        <span>Implement an image caching service.</span>
+        <span>Describe a task for both versions</span>
         <span>
-          <Play size={12} /> Run Both
+          <Play size={12} /> Compare
         </span>
       </div>
       <div className="intro-task-arrows">
@@ -148,34 +146,20 @@ function ResponseIllustration() {
               <strong>Response</strong>
             </div>
             <div className="intro-response-body">
-              <pre className={`intro-code intro-code-${variant.toLowerCase()}`}>
-                {variant === "A" ? (
-                  <>
-                    <span>protocol</span>
-                    {" ImageCacheProtocol {\n  ...\n}\n\n"}
-                    <span>actor</span>
-                    {" ImageCache: ImageCacheProtocol {\n  ...\n}"}
-                  </>
-                ) : (
-                  <>
-                    <span>actor</span>
-                    {" ImageCache {\n  ...\n}"}
-                  </>
-                )}
-              </pre>
+              <div className="intro-response-placeholder">
+                Text response {variant}
+              </div>
             </div>
           </div>
         ))}
         <div className="intro-card intro-differences">
           <div className="intro-card-head">
-            <Sparkles size={16} />
-            <strong>Key differences</strong>
+            <GitCompareArrows size={16} />
+            <strong>Compare</strong>
           </div>
           <div className="intro-finding">
-            <strong>
-              <Layers size={15} /> Abstraction level
-            </strong>
-            <span>A introduces a protocol. B uses a concrete actor.</span>
+            <strong>Response diff</strong>
+            <span>Or request an analysis of the differences.</span>
           </div>
         </div>
       </div>
