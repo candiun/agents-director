@@ -11,6 +11,7 @@
     "allow-ai-prompts",
     "allow-ai-save-prompt",
     "allow-ai-start",
+    "allow-analyze-instruction-file",
     "allow-ai-cancel",
     "allow-playground-start",
     "allow-playground-analyze",

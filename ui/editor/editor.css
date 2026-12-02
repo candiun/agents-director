@@ -56,6 +56,15 @@
   transform: scaleY(1.25);
 }
 
+.cm-editor .cm-ai-evidence {
+  background: #d3e8f7;
+  border-radius: 2px;
+}
+
+:root[data-theme="dark"] .cm-editor .cm-ai-evidence {
+  background: #3a607d;
+}
+
 .cm-editor .cm-content {
   padding-block: 26px;
 }

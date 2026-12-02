@@ -5,6 +5,7 @@ import {
 import { DocumentInspector } from "./DocumentInspector";
 import { usePointerDrag } from "../shared/usePointerDrag";
 import type {
+  AIActionRequest,
   EditorReview as EditorReviewState,
   ReviewActions,
   SelectionRequest,
@@ -59,6 +60,8 @@ interface Props {
   aiOpen?: boolean;
   aiFocusRequest?: PromptFocusRequest;
   onAIFocusHandled?: () => void;
+  aiActionRequest?: AIActionRequest;
+  onAIActionHandled?: (id: number) => void;
   documentName?: string;
   documentKey?: string;
   reference?: ReferenceDocument;
@@ -92,6 +95,8 @@ export function DocumentEditor({
   aiOpen = false,
   aiFocusRequest,
   onAIFocusHandled,
+  aiActionRequest,
+  onAIActionHandled,
   documentName = "Document",
   documentKey = documentName,
   reference,
@@ -112,6 +117,12 @@ export function DocumentEditor({
   const worker = useRef<Worker | null>(null);
   const request = useRef(0);
   const pendingLine = useRef<number | null>(null);
+  const pendingEvidence = useRef<{
+    snapshot: string;
+    excerpt: string;
+    draft: string;
+  } | null>(null);
+  const evidenceFrame = useRef(0);
   const tokenInfo = useRef<HTMLParagraphElement>(null);
   const tokenInfoId = useId();
   const [tokenInfoOpen, setTokenInfoOpen] = useState(false);
@@ -132,6 +143,23 @@ export function DocumentEditor({
     (base: string, next: string) =>
       editor.current?.applyProposal(base, next) ?? false,
     [],
+  );
+  const navigateEvidence = useCallback(
+    (snapshot: string, excerpt: string) => {
+      window.cancelAnimationFrame(evidenceFrame.current);
+      pendingEvidence.current = null;
+      if (!active || review) return false;
+      const found =
+        editor.current?.showEvidence(snapshot, excerpt, content, !rendered) ??
+        false;
+      if (!found) return false;
+      if (rendered) {
+        pendingEvidence.current = { snapshot, excerpt, draft: content };
+        setRendered(false);
+      }
+      return true;
+    },
+    [active, content, rendered, review, setRendered],
   );
   const handleReview = useCallback(
     (next: EditorReviewState | undefined) => {
@@ -194,6 +222,29 @@ export function DocumentEditor({
       window.requestAnimationFrame(() => editor.current?.goToLine(line));
     }
   }, [rendered]);
+
+  useEffect(() => {
+    if (!active || review) {
+      pendingEvidence.current = null;
+      return;
+    }
+    if (rendered || !pendingEvidence.current) return;
+    const target = pendingEvidence.current;
+    pendingEvidence.current = null;
+    const frame = window.requestAnimationFrame(() => {
+      if (
+        !editor.current?.showEvidence(
+          target.snapshot,
+          target.excerpt,
+          target.draft,
+        )
+      ) {
+        setToast("This evidence is no longer available in the document.");
+      }
+    });
+    evidenceFrame.current = frame;
+    return () => window.cancelAnimationFrame(frame);
+  }, [active, rendered, review]);
 
   useEffect(() => {
     if (
@@ -556,6 +607,8 @@ export function DocumentEditor({
             selectionRequest={selectionRequest}
             focusRequest={aiFocusRequest}
             onFocusHandled={onAIFocusHandled}
+            actionRequest={aiActionRequest}
+            onActionHandled={onAIActionHandled}
             name={documentName}
             content={content}
             selection={selection}
@@ -565,6 +618,7 @@ export function DocumentEditor({
             reviewActions={reviewActions}
             onReview={handleReview}
             onApply={applyReview}
+            onNavigateEvidence={navigateEvidence}
             settingsRevision={settingsRevision}
             onClose={() => onToggleAI?.()}
             onChooseReference={() => onChooseReference?.()}

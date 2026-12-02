@@ -395,6 +395,40 @@ pub(crate) async fn playground_analyze(
         },
     )
 }
+
+#[tauri::command]
+pub(crate) fn analyze_instruction_file(
+    app: tauri::AppHandle,
+    data: State<'_, AppData>,
+    requests: State<'_, ai::Requests>,
+    signout: State<'_, ChatgptSignout>,
+    input: ai::InstructionAnalysisInput,
+) -> Result<(), String> {
+    if input.request_id.is_empty() {
+        return Err("A request identifier is required.".into());
+    }
+    let document_name = serde_json::to_string(&input.document_name)
+        .map_err(|_| "Unable to encode document name.")?;
+    let content =
+        serde_json::to_string(&input.content).map_err(|_| "Unable to encode document content.")?;
+    let prompt = format!(
+        "<document_name_json>\n{document_name}\n</document_name_json>\n\
+         <document_content_json>\n{content}\n</document_content_json>"
+    );
+    start_generation(
+        app,
+        data,
+        requests,
+        signout,
+        input.id,
+        input.request_id,
+        ai::Generation {
+            instructions: ai::INSTRUCTION_ANALYSIS_SYSTEM_PROMPT.into(),
+            prompt,
+            validate_proposal: false,
+        },
+    )
+}
 #[tauri::command]
 pub(crate) fn ai_cancel(
     requests: State<'_, ai::Requests>,

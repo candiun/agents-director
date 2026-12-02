@@ -17,6 +17,8 @@ pub use providers::{Provider, ProviderInput, clear_default, delete, providers, s
 
 pub(crate) const MAX_RESPONSE: usize = 2_000_000;
 pub(crate) const SYSTEM_PROMPT: &str = include_str!("../../templates/ai-system-prompt.txt");
+pub(crate) const INSTRUCTION_ANALYSIS_SYSTEM_PROMPT: &str =
+    include_str!("../../templates/instruction-analysis-system-prompt.txt");
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -46,6 +48,15 @@ pub struct PlaygroundAnalysisInput {
     pub id: i64,
     pub request_id: String,
     pub prompt: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstructionAnalysisInput {
+    pub id: i64,
+    pub request_id: String,
+    pub document_name: String,
+    pub content: String,
 }
 
 pub(crate) struct Generation {

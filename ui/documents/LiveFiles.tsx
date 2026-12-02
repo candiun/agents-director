@@ -1,9 +1,13 @@
-import type { PromptFocusRequest, ReviewActions } from "../ai/types";
+import type {
+  AIActionRequest,
+  PromptFocusRequest,
+  ReviewActions,
+} from "../ai/types";
 import { draftKey, savedDraft } from "./liveDrafts";
 import { useLiveFileSession, type LiveFilesHandle } from "./useLiveFileSession";
 export type { LiveFilesHandle } from "./useLiveFileSession";
 import { invoke } from "@tauri-apps/api/core";
-import type { Ref } from "react";
+import { useEffect, type Ref } from "react";
 import { ConflictDiff } from "./ConflictDiff";
 import { DocumentEditor } from "../editor/DocumentEditor";
 import { DocumentToolbar } from "../editor/DocumentToolbar";
@@ -17,6 +21,7 @@ import {
   BookOpen,
   Copy,
   FileText,
+  FileSearch,
   FolderSearch,
   PanelRight,
   PanelRightOpen,
@@ -24,6 +29,7 @@ import {
   X,
   Sparkles,
   Upload,
+  WandSparkles,
 } from "lucide-react";
 import type { ReferenceDocument } from "../composition/types";
 import { ExportDialog } from "./ExportDialog";
@@ -33,6 +39,7 @@ interface Props {
   preserveEditor: boolean;
   onMergeApplied: () => void;
   active: boolean;
+  activeKey?: string;
   suppressDrop: boolean;
   onOpened: (path: string, dirty: boolean) => void;
   onRecents: (paths: string[]) => void;
@@ -40,6 +47,7 @@ interface Props {
   onSavedAs: (oldPath: string, path: string) => void;
   onSaved: () => void;
   onFileActionError: (message: string) => void;
+  onAIAction: (path: string, action: AIActionRequest["action"]) => void;
   aliases: Record<string, string>;
   onAliasFile: (path: string) => void;
   onRemoveAlias: (path: string) => void;
@@ -53,6 +61,9 @@ interface Props {
   aiOpen: boolean;
   aiFocusRequest?: PromptFocusRequest;
   onAIFocusHandled: () => void;
+  aiActionRequest?: AIActionRequest;
+  onAIActionReady: (id: number) => void;
+  onAIActionHandled: (id: number) => void;
   reference?: ReferenceDocument;
   aiMerge?: (ReferenceDocument & { selected: boolean }) | null;
   aiSourceRewrite?: ReferenceDocument;
@@ -70,6 +81,7 @@ export function LiveFiles({
   preserveEditor,
   onMergeApplied,
   active,
+  activeKey,
   suppressDrop,
   onOpened,
   onRecents,
@@ -77,6 +89,7 @@ export function LiveFiles({
   onSavedAs,
   onSaved,
   onFileActionError,
+  onAIAction,
   aliases,
   onAliasFile,
   onRemoveAlias,
@@ -90,6 +103,9 @@ export function LiveFiles({
   aiOpen,
   aiFocusRequest,
   onAIFocusHandled,
+  aiActionRequest,
+  onAIActionReady,
+  onAIActionHandled,
   reference,
   aiMerge,
   aiSourceRewrite,
@@ -135,6 +151,37 @@ export function LiveFiles({
     onSavedAs,
     onSaved,
   });
+
+  const currentDocumentKey = current ? `file:${current.path}` : undefined;
+  const actionForCurrent =
+    active &&
+    !busy &&
+    activeKey === currentDocumentKey &&
+    aiActionRequest?.documentKey === currentDocumentKey
+      ? aiActionRequest
+      : undefined;
+
+  useEffect(() => {
+    if (
+      !active ||
+      busy ||
+      !aiActionRequest ||
+      activeKey !== aiActionRequest.documentKey
+    )
+      return;
+    if (!currentDocumentKey) onAIActionHandled(aiActionRequest.id);
+    else if (actionForCurrent && !aiOpen) onAIActionReady(aiActionRequest.id);
+  }, [
+    active,
+    busy,
+    aiActionRequest,
+    activeKey,
+    currentDocumentKey,
+    actionForCurrent,
+    aiOpen,
+    onAIActionReady,
+    onAIActionHandled,
+  ]);
 
   return (
     <>
@@ -241,6 +288,8 @@ export function LiveFiles({
                 aiOpen={aiOpen}
                 aiFocusRequest={aiFocusRequest}
                 onAIFocusHandled={onAIFocusHandled}
+                aiActionRequest={aiOpen ? actionForCurrent : undefined}
+                onAIActionHandled={onAIActionHandled}
                 reference={reference}
                 aiMerge={aiMerge}
                 aiSourceRewrite={aiSourceRewrite}
@@ -340,6 +389,24 @@ export function LiveFiles({
                   },
                 ]
               : []),
+            {
+              label: "Analyze",
+              icon: FileSearch,
+              onSelect: () => {
+                const path = menu.path;
+                setMenu(undefined);
+                onAIAction(path, "analyze");
+              },
+            },
+            {
+              label: "Improve",
+              icon: WandSparkles,
+              onSelect: () => {
+                const path = menu.path;
+                setMenu(undefined);
+                onAIAction(path, "improve");
+              },
+            },
             {
               label: "Open as Reference",
               icon: PanelRightOpen,

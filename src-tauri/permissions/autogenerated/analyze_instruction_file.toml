@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-analyze-instruction-file"
+description = "Enables the analyze_instruction_file command without any pre-configured scope."
+commands.allow = ["analyze_instruction_file"]
+
+[[permission]]
+identifier = "deny-analyze-instruction-file"
+description = "Denies the analyze_instruction_file command without any pre-configured scope."
+commands.deny = ["analyze_instruction_file"]

@@ -13,7 +13,11 @@ import { copyFilePath } from "./shared/fileActions";
 import { samePath } from "./shared/samePath";
 import { usePointerDrag } from "./shared/usePointerDrag";
 import { TabBar } from "./documents/TabBar";
-import type { PromptFocusRequest, ReviewActions } from "./ai/types";
+import type {
+  AIActionRequest,
+  PromptFocusRequest,
+  ReviewActions,
+} from "./ai/types";
 import { upsertTab, closeTabSelection, type Tab } from "./documents/tabs";
 import { useLibrarySession } from "./documents/useLibrarySession";
 import type { LibrarySession as OpenDocument } from "./documents/reconciliation";
@@ -217,6 +221,9 @@ export function App() {
   const [aiOpen, setAiOpen] = useState(false);
   const [aiFocusRequest, setAiFocusRequest] = useState<PromptFocusRequest>();
   const aiFocusId = useRef(0);
+  const [aiActionRequest, setAiActionRequest] = useState<AIActionRequest>();
+  const aiActionRequestRef = useRef<AIActionRequest | undefined>(undefined);
+  const aiActionId = useRef(0);
   const [aiSettings, setAiSettings] = useState<"providers" | "prompts">();
   const [settingsRevision, setSettingsRevision] = useState(0);
   const [reference, setReference] = useState<ReferenceDocument>();
@@ -240,6 +247,52 @@ export function App() {
     y: number;
   }>();
 
+  const handleAIActionHandled = useCallback((id: number) => {
+    if (aiActionRequestRef.current?.id !== id) return;
+    aiActionRequestRef.current = undefined;
+    setAiActionRequest((request) => (request?.id === id ? undefined : request));
+  }, []);
+
+  const handleAIActionReady = useCallback((id: number) => {
+    if (aiActionRequestRef.current?.id === id) setAiOpen(true);
+  }, []);
+
+  function clearAIAction() {
+    const request = aiActionRequestRef.current;
+    if (request) handleAIActionHandled(request.id);
+  }
+
+  function cancelFileActivation() {
+    clearAIAction();
+    liveFiles.current?.cancelLoad();
+  }
+
+  function activateFile(path: string) {
+    if (aiActionRequestRef.current?.documentKey !== `file:${path}`)
+      clearAIAction();
+    selection.current++;
+    liveFiles.current?.cancelLoad();
+    liveFiles.current?.activate(path);
+  }
+
+  function requestFileAIAction(
+    path: string,
+    action: AIActionRequest["action"],
+  ) {
+    const request = {
+      id: ++aiActionId.current,
+      documentKey: `file:${path}`,
+      action,
+    };
+    aiActionRequestRef.current = request;
+    setAiActionRequest(request);
+    setAiFocusRequest(undefined);
+    setAiMerge(undefined);
+    setAiSourceRewrite(undefined);
+    setInsertion(undefined);
+    activateFile(path);
+  }
+
   function recordAccess(key: string) {
     setAccess((previous) => {
       const next = [key, ...previous.filter((item) => item !== key)].slice(
@@ -261,6 +314,7 @@ export function App() {
   function display(document: Document) {
     if (document.entry.kind !== "snippet") complete("blueprint");
     recordAccess(`library:${document.entry.id}`);
+    clearAIAction();
     liveFiles.current?.cancelLoad();
     const draft = readDraft(document);
     setOpen((previous) => ({
@@ -282,6 +336,11 @@ export function App() {
   }
 
   function openFileTab(path: string, dirty: boolean) {
+    if (
+      aiActionRequestRef.current &&
+      aiActionRequestRef.current.documentKey !== `file:${path}`
+    )
+      cancelFileActivation();
     if (!path.startsWith("untitled:")) recordAccess(`file:${path}`);
     selection.current++;
     const tab: Tab = {
@@ -301,12 +360,11 @@ export function App() {
 
   function activateTab(tab: Tab) {
     setRendered(false);
+    if (tab.type !== "file") cancelFileActivation();
     if (tab.type === "file") {
-      selection.current++;
-      liveFiles.current?.activate(tab.path);
+      activateFile(tab.path);
     } else if (tab.type === "skill" || tab.type === "remote") {
       selection.current++;
-      liveFiles.current?.cancelLoad();
       setActiveKey(tab.key);
       setShowFiles(false);
       setSection("files");
@@ -359,6 +417,8 @@ export function App() {
     } finally {
       closingTabs.current.delete(tab.key);
     }
+    if (aiActionRequestRef.current?.documentKey === tab.key)
+      cancelFileActivation();
     if (tab.type === "file" && activeKey === tab.key)
       liveFiles.current?.cancelLoad();
     const { remaining, next } = closeTabSelection(tabs, tab.key);
@@ -1164,7 +1224,7 @@ export function App() {
                           "scan",
                         );
                       }}
-                      onClick={() => liveFiles.current?.activate(path)}
+                      onClick={() => activateFile(path)}
                     >
                       <span className="resource-icon file">
                         <FileText size={17} />
@@ -1202,7 +1262,7 @@ export function App() {
                       "recent",
                     );
                   }}
-                  onClick={() => liveFiles.current?.activate(path)}
+                  onClick={() => activateFile(path)}
                 >
                   <span className="resource-icon file">
                     <FileText size={17} />
@@ -1277,6 +1337,7 @@ export function App() {
                         }
                       }}
                       onClick={() => {
+                        cancelFileActivation();
                         if (open?.document.entry.id === entry.id) {
                           selection.current++;
                           setShowFiles(false);
@@ -1683,6 +1744,8 @@ export function App() {
           {desktop && (
             <LiveFiles
               controllerRef={liveFiles}
+              activeKey={section === "playground" ? undefined : activeKey}
+              onAIAction={requestFileAIAction}
               onFileActionError={setScanError}
               aliases={fileAliases}
               onAliasFile={setAliasPath}
@@ -1716,6 +1779,9 @@ export function App() {
               aiOpen={aiOpen}
               aiFocusRequest={aiFocusRequest}
               onAIFocusHandled={() => setAiFocusRequest(undefined)}
+              aiActionRequest={aiActionRequest}
+              onAIActionReady={handleAIActionReady}
+              onAIActionHandled={handleAIActionHandled}
               reference={reference}
               aiMerge={aiMerge}
               aiSourceRewrite={aiSourceRewrite}
@@ -1769,6 +1835,7 @@ export function App() {
                 );
               }}
               onOpen={(skill, document) => {
+                cancelFileActivation();
                 selection.current++;
                 const tab: Tab = {
                   key: `skill:${skill.slug}`,
@@ -2001,13 +2068,20 @@ export function App() {
               if (tab && open?.document.entry.id === item.entry.id)
                 activateTab(tab);
               else {
+                cancelFileActivation();
+                const request = ++selection.current;
                 const document = await library.read(item.entry.id);
-                selection.current++;
-                display(document);
+                if (selection.current === request) display(document);
               }
             } else if (item.path) {
               if (!liveFiles.current)
                 throw new Error("File editor is unavailable.");
+              if (
+                aiActionRequestRef.current?.documentKey !== `file:${item.path}`
+              )
+                clearAIAction();
+              selection.current++;
+              liveFiles.current.cancelLoad();
               await liveFiles.current.activateChecked(item.path);
             }
             complete("quick-open");
@@ -2108,6 +2182,7 @@ export function App() {
         <SourcePreview
           onClose={() => setShowSources(false)}
           onOpen={(source) => {
+            cancelFileActivation();
             selection.current++;
             try {
               const key = "agents-director.reference-remotes.v1";

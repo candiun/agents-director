@@ -71,6 +71,12 @@ export const library = {
     requestId: string;
     prompt: string;
   }) => invoke<void>("playground_analyze", { input }),
+  analyzeInstructionFile: (input: {
+    id: number;
+    requestId: string;
+    documentName: string;
+    content: string;
+  }) => invoke<void>("analyze_instruction_file", { input }),
   searchSkills: (query: string, offset: number) =>
     invoke<SkillPage>("search_skills", { query, offset }),
   previewSkill: (slug: string) =>

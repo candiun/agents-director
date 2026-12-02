@@ -49,6 +49,7 @@ fn main() -> tauri::Result<()> {
             commands::ai::ai_start,
             commands::ai::playground_start,
             commands::ai::playground_analyze,
+            commands::ai::analyze_instruction_file,
             commands::ai::ai_cancel,
             commands::ai::chatgpt_sign_in,
             commands::ai::chatgpt_sign_out,

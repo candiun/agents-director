@@ -47,7 +47,7 @@ Keep a source beside your draft and choose where to insert a passage.
 
 ### AI assistant
 
-Review proposed improvements before applying them to your document.
+Analyze an instruction document, inspect evidence for each finding, and choose which improvements to review before applying changes.
 
 ![AI assistant beside an instruction document](media/screenshots/ai-assistant.png)
 

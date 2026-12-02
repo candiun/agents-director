@@ -8,6 +8,7 @@ fn main() {
             "ai_prompts",
             "ai_save_prompt",
             "ai_start",
+            "analyze_instruction_file",
             "ai_cancel",
             "playground_start",
             "playground_analyze",

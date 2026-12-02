@@ -12,7 +12,13 @@ import {
   defaultHighlightStyle,
   syntaxHighlighting,
 } from "@codemirror/language";
-import { Compartment, EditorState, Text } from "@codemirror/state";
+import {
+  Compartment,
+  EditorState,
+  StateEffect,
+  StateField,
+  Text,
+} from "@codemirror/state";
 import {
   drawSelection,
   Decoration,
@@ -20,14 +26,79 @@ import {
   EditorView,
   keymap,
   lineNumbers,
+  type DecorationSet,
 } from "@codemirror/view";
 import { useEffect, useImperativeHandle, useRef, type Ref } from "react";
 import { usePreferences } from "../settings/preferences";
 import { insertionPoints } from "./insertionPoints";
 
+const setEvidenceHighlight = StateEffect.define<{
+  from: number;
+  to: number;
+} | null>();
+const evidenceMark = Decoration.mark({ class: "cm-ai-evidence" });
+const evidenceHighlight = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(value, transaction) {
+    if (transaction.docChanged) return Decoration.none;
+    for (const effect of transaction.effects) {
+      if (effect.is(setEvidenceHighlight)) {
+        return effect.value
+          ? Decoration.set([
+              evidenceMark.range(effect.value.from, effect.value.to),
+            ])
+          : Decoration.none;
+      }
+    }
+    return value;
+  },
+  provide: (field) => EditorView.decorations.from(field),
+});
+
+function uniqueOffset(text: string, excerpt: string): number | undefined {
+  if (!excerpt.trim()) return undefined;
+  const start = text.indexOf(excerpt);
+  return start >= 0 && text.indexOf(excerpt, start + 1) === -1
+    ? start
+    : undefined;
+}
+
+function editorRange(
+  text: string,
+  start: number,
+  length: number,
+  lineBreak: string,
+) {
+  const end = start + length;
+  let from = start;
+  let to = end;
+  if (lineBreak.length > 1) {
+    for (
+      let at = text.indexOf(lineBreak);
+      at !== -1 && at < end;
+      at = text.indexOf(lineBreak, at + lineBreak.length)
+    ) {
+      if (
+        (at < start && at + lineBreak.length > start) ||
+        at + lineBreak.length > end
+      )
+        return undefined;
+      if (at < start) from -= lineBreak.length - 1;
+      to -= lineBreak.length - 1;
+    }
+  }
+  return { from, to };
+}
+
 export interface EditorHandle {
   measure: () => void;
   goToLine: (line: number) => void;
+  showEvidence: (
+    snapshot: string,
+    excerpt: string,
+    draft: string,
+    reveal?: boolean,
+  ) => boolean;
   applyProposal: (base: string, content: string) => boolean;
   selectionAnchor: () => { left: number; top: number; bottom: number } | null;
   scrollToFraction: (fraction: number) => void;
@@ -78,6 +149,7 @@ export function MarkdownEditor({
   const scrollCallback = useRef(onScroll);
   scrollCallback.current = onScroll;
   const wasInserting = useRef(false);
+  const evidenceTimer = useRef<number | undefined>(undefined);
   const onChange = useRef(onEdit);
   const onSelect = useRef(onSelection);
   useEffect(() => {
@@ -123,6 +195,49 @@ export function MarkdownEditor({
         });
         view.focus();
       },
+      showEvidence(snapshot, excerpt, draft, reveal = true) {
+        const view = editor.current;
+        if (!view) return false;
+        window.clearTimeout(evidenceTimer.current);
+
+        const snapshotStart = uniqueOffset(snapshot, excerpt);
+        if (snapshotStart === undefined) {
+          view.dispatch({ effects: setEvidenceHighlight.of(null) });
+          return false;
+        }
+        const current = view.state.sliceDoc();
+        let start: number | undefined;
+        if (current === draft) {
+          start =
+            current === snapshot
+              ? snapshotStart
+              : uniqueOffset(current, excerpt);
+        }
+        const range =
+          start === undefined
+            ? undefined
+            : editorRange(current, start, excerpt.length, view.state.lineBreak);
+        if (!range || view.state.sliceDoc(range.from, range.to) !== excerpt) {
+          view.dispatch({ effects: setEvidenceHighlight.of(null) });
+          return false;
+        }
+
+        view.dispatch({
+          ...(reveal ? { selection: { anchor: range.from } } : {}),
+          effects: [
+            setEvidenceHighlight.of(range),
+            ...(reveal
+              ? [EditorView.scrollIntoView(range.from, { y: "center" })]
+              : []),
+          ],
+        });
+        if (reveal) view.focus();
+        evidenceTimer.current = window.setTimeout(
+          () => view.dispatch({ effects: setEvidenceHighlight.of(null) }),
+          4000,
+        );
+        return true;
+      },
       applyProposal(base, content) {
         const view = editor.current;
         if (!view || view.state.readOnly || view.state.sliceDoc() !== base)
@@ -163,6 +278,7 @@ export function MarkdownEditor({
                     : [],
           appearance.current.of([]),
           diffDecoration.current.of([]),
+          evidenceHighlight,
           drawSelection(),
           history(),
           keymap.of([...defaultKeymap, ...historyKeymap]),
@@ -176,7 +292,10 @@ export function MarkdownEditor({
             spellcheck: "false",
           }),
           EditorView.updateListener.of((update) => {
-            if (update.docChanged) onChange.current(update.state.sliceDoc());
+            if (update.docChanged) {
+              window.clearTimeout(evidenceTimer.current);
+              onChange.current(update.state.sliceDoc());
+            }
             if (update.selectionSet || update.docChanged) {
               const range = update.state.selection.main;
               const line = update.state.doc.lineAt(range.head);
@@ -200,6 +319,7 @@ export function MarkdownEditor({
     };
     view.scrollDOM.addEventListener("scroll", reportScroll, { passive: true });
     return () => {
+      window.clearTimeout(evidenceTimer.current);
       view.scrollDOM.removeEventListener("scroll", reportScroll);
       editor.current = null;
       view.destroy();
@@ -247,7 +367,11 @@ export function MarkdownEditor({
     view.dispatch({
       effects: mode.current.reconfigure(
         insertion !== undefined
-          ? insertionPoints(view, insertion, () => onInsertionDone?.())
+          ? [
+              insertionPoints(view, insertion, () => onInsertionDone?.()),
+              // Keep the read-only editor focusable during source navigation.
+              EditorView.contentAttributes.of({ tabindex: "-1" }),
+            ]
           : [
               EditorState.readOnly.of(readOnly),
               EditorView.editable.of(!readOnly),

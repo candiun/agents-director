@@ -20,6 +20,12 @@ export interface PromptFocusRequest {
   custom: boolean;
 }
 
+export interface AIActionRequest {
+  id: number;
+  documentKey: string;
+  action: "analyze" | "improve";
+}
+
 export interface SelectionRequest {
   id: number;
   action: "improve" | "reduce" | "custom";

@@ -1,6 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useRef,
+  useSyncExternalStore,
+  type Dispatch,
+  type SetStateAction,
+} from "react";
 import { groups, type Proposal } from "./changeGroups";
 import {
   refinePending,
@@ -10,6 +16,9 @@ import {
 } from "./reviewRefinement";
 import { parseProposal, type RequestSnapshot } from "./proposal";
 
+export type AIRequestPhase =
+  "idle" | "running" | "cancelling" | "cancelled" | "failed" | "completed";
+
 interface SavedSession {
   proposal?: Proposal;
   decisions: Decision[];
@@ -18,6 +27,9 @@ interface SavedSession {
   requests: string[];
   status: string;
   stream: string;
+  phase: AIRequestPhase;
+  error: string;
+  listening: boolean;
 }
 
 interface ReviewVersion {
@@ -40,163 +52,224 @@ interface StartRequest {
 interface ActiveRequest extends RequestSnapshot {
   id: string;
   text: string;
+  registered: boolean;
+  cancelRequested: boolean;
   instruction?: string;
   refinement?: ReviewVersion;
   onSuccess?: () => void;
 }
 
-const sessions = new Map<string, SavedSession>();
+interface RequestSession {
+  documentKey: string;
+  snapshot: SavedSession;
+  request?: ActiveRequest;
+  subscribers: Set<() => void>;
+  stopListening?: () => void;
+  pendingListener?: Promise<void>;
+  subscribe: (listener: () => void) => () => void;
+  getSnapshot: () => SavedSession;
+}
 
-export function useAIRequest(documentKey: string) {
-  const [stream, setStream] = useState(
-    () => sessions.get(documentKey)?.stream ?? "",
-  );
-  const [busy, setBusy] = useState(false);
-  const [listening, setListening] = useState(false);
-  const [status, setStatus] = useState(
-    () => sessions.get(documentKey)?.status ?? "",
-  );
-  const [proposal, setProposal] = useState<Proposal | undefined>(
-    () => sessions.get(documentKey)?.proposal,
-  );
-  const [decisions, setDecisions] = useState<Decision[]>(
-    () => sessions.get(documentKey)?.decisions ?? [],
-  );
-  const [parts, setParts] = useState<ReviewParts>(
-    () => sessions.get(documentKey)?.parts ?? [],
-  );
-  const [history, setHistory] = useState<ReviewVersion[]>(
-    () => sessions.get(documentKey)?.history ?? [],
-  );
-  const [requests, setRequests] = useState<string[]>(
-    () => sessions.get(documentKey)?.requests ?? [],
-  );
-  const request = useRef<ActiveRequest | undefined>(undefined);
-  const session = useRef({
-    proposal,
-    decisions,
-    parts,
-    history,
-    requests,
-    status,
-    stream,
-    busy,
+const sessions = new Map<string, RequestSession>();
+
+function updateSession(session: RequestSession, update: Partial<SavedSession>) {
+  session.snapshot = { ...session.snapshot, ...update };
+  session.subscribers.forEach((subscriber) => subscriber());
+}
+
+function stopIfUnused(session: RequestSession) {
+  if (session.subscribers.size || session.request) return;
+  const stop = session.stopListening;
+  session.stopListening = undefined;
+  if (stop) {
+    stop();
+    updateSession(session, { listening: false });
+  }
+}
+
+function sendCancellation(session: RequestSession, current: ActiveRequest) {
+  void invoke("ai_cancel", { requestId: current.id }).catch((reason) => {
+    if (session.request !== current) return;
+    current.cancelRequested = false;
+    const error = String(reason);
+    updateSession(session, { phase: "running", error, status: error });
   });
-  session.current = {
-    proposal,
-    decisions,
-    parts,
-    history,
-    requests,
-    status,
-    stream,
-    busy,
-  };
+}
 
-  useEffect(
-    () => () => {
-      const current = session.current;
-      sessions.set(documentKey, {
-        proposal: current.proposal,
-        decisions: current.decisions,
-        parts: current.parts,
-        history: current.history,
-        requests: current.requests,
-        status: current.busy
-          ? "Generation cancelled when the document was closed."
-          : current.status,
-        stream: current.stream,
-      });
-    },
-    [documentKey],
-  );
+function cancelRequest(session: RequestSession) {
+  const current = session.request;
+  if (!current || current.cancelRequested) return;
+  current.cancelRequested = true;
+  updateSession(session, {
+    phase: "cancelling",
+    error: "",
+    status: "Cancelling…",
+  });
+  if (current.registered) sendCancellation(session, current);
+}
 
-  useEffect(() => {
-    let stop: (() => void) | undefined;
-    let disposed = false;
+function handleStream(
+  session: RequestSession,
+  payload: { id: string; kind: string; text: string },
+) {
+  const current = session.request;
+  if (!current || current.id !== payload.id) return;
 
-    void listen<{ id: string; kind: string; text: string }>(
-      "ai-stream",
-      (event) => {
-        const current = request.current;
-        if (!current || current.id !== event.payload.id) return;
+  if (payload.kind === "chunk") {
+    current.text += payload.text;
+    updateSession(session, { stream: current.text });
+    return;
+  }
+  if (
+    payload.kind !== "done" &&
+    payload.kind !== "cancelled" &&
+    payload.kind !== "error"
+  )
+    return;
 
-        if (event.payload.kind === "chunk") {
-          current.text += event.payload.text;
-          setStream(current.text);
-          return;
-        }
-
-        setBusy(false);
-        request.current = undefined;
-        if (event.payload.kind !== "done") {
-          setStatus(
-            event.payload.kind === "cancelled"
-              ? "Generation cancelled."
-              : event.payload.text,
+  session.request = undefined;
+  if (payload.kind === "cancelled") {
+    updateSession(session, {
+      phase: "cancelled",
+      error: "",
+      status: "Generation cancelled.",
+    });
+  } else if (payload.kind === "error") {
+    updateSession(session, {
+      phase: "failed",
+      error: payload.text,
+      status: payload.text,
+    });
+  } else {
+    try {
+      const result = parseProposal(current.text, current);
+      if (result.base === result.markdown) {
+        updateSession(session, {
+          phase: "completed",
+          error: "",
+          status: "No changes proposed.",
+        });
+      } else {
+        if (current.refinement) {
+          const previous = current.refinement;
+          const revisedParts = refinePending(
+            previous.parts,
+            previous.decisions,
+            result.markdown,
           );
-          return;
-        }
-
-        try {
-          const result = parseProposal(current.text, current);
-          if (result.base === result.markdown) {
-            setStatus("No changes proposed.");
-            return;
-          }
-          if (current.refinement) {
-            const previous = current.refinement;
-            const revisedParts = refinePending(
-              previous.parts,
-              previous.decisions,
-              result.markdown,
-            );
-            setHistory((items) => [...items, previous]);
-            setParts(revisedParts);
-            setDecisions(previous.decisions);
-            setProposal({
+          updateSession(session, {
+            history: [...session.snapshot.history, previous],
+            parts: revisedParts,
+            decisions: previous.decisions,
+            proposal: {
               ...previous.proposal,
               markdown: reviewText(revisedParts, previous.decisions),
               conflicts: result.conflicts,
-            });
-            setRequests([...previous.requests, current.instruction || ""]);
-          } else {
-            const initialParts = groups(result.base, result.markdown);
-            setProposal(result);
-            setParts(initialParts);
-            setDecisions(
-              initialParts.filter((part) => part.change).map(() => "pending"),
-            );
-            setHistory([]);
-            setRequests(
-              current.instruction?.trim() ? [current.instruction] : [],
-            );
-          }
-          current.onSuccess?.();
-          setStatus("Review the proposed changes.");
-        } catch (reason) {
-          setStatus(`The response could not be processed: ${String(reason)}`);
+            },
+            requests: [...previous.requests, current.instruction || ""],
+            phase: "completed",
+            error: "",
+            status: "Review the proposed changes.",
+          });
+        } else {
+          const initialParts = groups(result.base, result.markdown);
+          updateSession(session, {
+            proposal: result,
+            parts: initialParts,
+            decisions: initialParts
+              .filter((part) => part.change)
+              .map(() => "pending"),
+            history: [],
+            requests: current.instruction?.trim() ? [current.instruction] : [],
+            phase: "completed",
+            error: "",
+            status: "Review the proposed changes.",
+          });
         }
-      },
-    )
-      .then((unlisten) => {
-        if (disposed) unlisten();
-        else {
-          stop = unlisten;
-          setListening(true);
+        current.onSuccess?.();
+      }
+    } catch (reason) {
+      if (!session.request) {
+        const error = String(reason);
+        updateSession(session, {
+          phase: "failed",
+          error,
+          status: `The response could not be processed: ${error}`,
+        });
+      }
+    }
+  }
+  stopIfUnused(session);
+}
+
+function ensureListening(session: RequestSession): Promise<void> {
+  if (session.stopListening) return Promise.resolve();
+  if (session.pendingListener) return session.pendingListener;
+
+  session.pendingListener = listen<{
+    id: string;
+    kind: string;
+    text: string;
+  }>("ai-stream", ({ payload }) => handleStream(session, payload)).then(
+    (stop) => {
+      session.pendingListener = undefined;
+      if (!session.subscribers.size && !session.request) {
+        stop();
+      } else {
+        session.stopListening = stop;
+        updateSession(session, { listening: true });
+      }
+    },
+    (reason) => {
+      session.pendingListener = undefined;
+      if (session.subscribers.size || session.request) {
+        const error = String(reason);
+        updateSession(session, { error, status: error });
+      }
+      throw reason;
+    },
+  );
+  return session.pendingListener;
+}
+
+function getSession(documentKey: string): RequestSession {
+  const existing = sessions.get(documentKey);
+  if (existing) return existing;
+
+  const session: RequestSession = {
+    documentKey,
+    snapshot: {
+      decisions: [],
+      parts: [],
+      history: [],
+      requests: [],
+      status: "",
+      stream: "",
+      phase: "idle",
+      error: "",
+      listening: false,
+    },
+    subscribers: new Set(),
+    subscribe: (listener) => {
+      session.subscribers.add(listener);
+      void ensureListening(session).catch(() => {});
+      return () => {
+        session.subscribers.delete(listener);
+        if (!session.subscribers.size) {
+          if (session.request) cancelRequest(session);
+          else stopIfUnused(session);
         }
-      })
-      .catch((reason) => setStatus(String(reason)));
+      };
+    },
+    getSnapshot: () => session.snapshot,
+  };
+  sessions.set(documentKey, session);
+  return session;
+}
 
-    return () => {
-      disposed = true;
-      stop?.();
-      if (request.current)
-        void invoke("ai_cancel", { requestId: request.current.id });
-    };
-  }, []);
-
-  async function start({
+async function startRequest(
+  session: RequestSession,
+  {
     providerId,
     template,
     context,
@@ -204,68 +277,131 @@ export function useAIRequest(documentKey: string) {
     instruction,
     refinement,
     onSuccess,
-  }: StartRequest) {
-    if (request.current) return;
+  }: StartRequest,
+  owner: { current: string },
+) {
+  if (session.request) return;
 
-    const id = crypto.randomUUID();
-    request.current = {
-      ...snapshot,
-      id,
-      text: "",
-      instruction,
-      refinement,
-      onSuccess,
-    };
-    setStream("");
-    setStatus("Generating…");
-    setBusy(true);
+  const current: ActiveRequest = {
+    ...snapshot,
+    id: crypto.randomUUID(),
+    text: "",
+    registered: false,
+    cancelRequested: false,
+    instruction,
+    refinement,
+    onSuccess: onSuccess
+      ? () => {
+          if (owner.current === session.documentKey && session.subscribers.size)
+            onSuccess();
+        }
+      : undefined,
+  };
+  session.request = current;
+  updateSession(session, {
+    stream: "",
+    status: "Generating…",
+    phase: "running",
+    error: "",
+  });
 
-    try {
-      await invoke("ai_start", {
-        input: {
-          id: providerId,
-          requestId: id,
-          operation: snapshot.operation,
-          template,
-          context,
-        },
-      });
-    } catch (reason) {
-      request.current = undefined;
-      setBusy(false);
-      setStatus(String(reason));
-    }
+  try {
+    await ensureListening(session);
+    await invoke("ai_start", {
+      input: {
+        id: providerId,
+        requestId: current.id,
+        operation: snapshot.operation,
+        template,
+        context,
+      },
+    });
+    if (session.request !== current) return;
+    current.registered = true;
+    if (current.cancelRequested) sendCancellation(session, current);
+  } catch (reason) {
+    if (session.request !== current) return;
+    session.request = undefined;
+    const error = String(reason);
+    updateSession(session, { phase: "failed", error, status: error });
+    stopIfUnused(session);
   }
+}
 
-  function cancel() {
-    if (request.current)
-      void invoke("ai_cancel", { requestId: request.current.id });
-    setStatus("Cancelling…");
-  }
+export function useAIRequest(documentKey: string) {
+  const session = getSession(documentKey);
+  const state = useSyncExternalStore(
+    session.subscribe,
+    session.getSnapshot,
+    session.getSnapshot,
+  );
+  const owner = useRef(documentKey);
+  owner.current = documentKey;
+
+  const setStatus: Dispatch<SetStateAction<string>> = useCallback(
+    (value) => {
+      const status =
+        typeof value === "function" ? value(session.snapshot.status) : value;
+      if (status !== session.snapshot.status)
+        updateSession(session, { status });
+    },
+    [session],
+  );
+  const setProposal: Dispatch<SetStateAction<Proposal | undefined>> =
+    useCallback(
+      (value) => {
+        const proposal =
+          typeof value === "function"
+            ? value(session.snapshot.proposal)
+            : value;
+        if (proposal !== session.snapshot.proposal)
+          updateSession(session, { proposal });
+      },
+      [session],
+    );
+  const setDecisions: Dispatch<SetStateAction<Decision[]>> = useCallback(
+    (value) => {
+      const decisions =
+        typeof value === "function" ? value(session.snapshot.decisions) : value;
+      if (decisions !== session.snapshot.decisions)
+        updateSession(session, { decisions });
+    },
+    [session],
+  );
+  const previous = useCallback(() => {
+    const version = session.snapshot.history.at(-1);
+    if (!version) return;
+    updateSession(session, {
+      proposal: version.proposal,
+      parts: version.parts,
+      decisions: version.decisions,
+      requests: version.requests,
+      history: session.snapshot.history.slice(0, -1),
+      status: "Restored previous proposal.",
+    });
+  }, [session]);
+  const start = useCallback(
+    (input: StartRequest) => startRequest(session, input, owner),
+    [session],
+  );
+  const cancel = useCallback(() => cancelRequest(session), [session]);
 
   return {
-    stream,
-    busy,
-    listening,
-    status,
+    stream: state.stream,
+    busy: state.phase === "running" || state.phase === "cancelling",
+    listening: state.listening,
+    status: state.status,
+    phase: state.phase,
+    error: state.error,
     setStatus,
-    proposal,
+    proposal: state.proposal,
     setProposal,
-    decisions,
+    decisions: state.decisions,
     setDecisions,
-    parts,
-    history,
-    requests,
-    previous: () => {
-      const version = history.at(-1);
-      if (!version) return;
-      setProposal(version.proposal);
-      setParts(version.parts);
-      setDecisions(version.decisions);
-      setRequests(version.requests);
-      setHistory((items) => items.slice(0, -1));
-      setStatus("Restored previous proposal.");
-    },
+    parts: state.parts,
+    history: state.history,
+    requests: state.requests,
+    previous,
     start,
     cancel,
   };
